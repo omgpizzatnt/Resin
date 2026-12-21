@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/platform"
+	"github.com/Resinat/Resin/internal/quality"
 	"github.com/Resinat/Resin/internal/state"
 )
 
@@ -21,18 +23,19 @@ import (
 
 // PlatformResponse is the API response model for a platform.
 type PlatformResponse struct {
-	ID                               string   `json:"id"`
-	Name                             string   `json:"name"`
-	StickyTTL                        string   `json:"sticky_ttl"`
-	RegexFilters                     []string `json:"regex_filters"`
-	RegionFilters                    []string `json:"region_filters"`
-	RoutableNodeCount                int      `json:"routable_node_count"`
-	ReverseProxyMissAction           string   `json:"reverse_proxy_miss_action"`
-	ReverseProxyEmptyAccountBehavior string   `json:"reverse_proxy_empty_account_behavior"`
-	ReverseProxyFixedAccountHeader   string   `json:"reverse_proxy_fixed_account_header"`
-	AllocationPolicy                 string   `json:"allocation_policy"`
-	PassiveCircuitBreakerDisabled    bool     `json:"passive_circuit_breaker_disabled"`
-	UpdatedAt                        string   `json:"updated_at"`
+	ID                               string                `json:"id"`
+	Name                             string                `json:"name"`
+	StickyTTL                        string                `json:"sticky_ttl"`
+	RegexFilters                     []string              `json:"regex_filters"`
+	RegionFilters                    []string              `json:"region_filters"`
+	RoutableNodeCount                int                   `json:"routable_node_count"`
+	ReverseProxyMissAction           string                `json:"reverse_proxy_miss_action"`
+	ReverseProxyEmptyAccountBehavior string                `json:"reverse_proxy_empty_account_behavior"`
+	ReverseProxyFixedAccountHeader   string                `json:"reverse_proxy_fixed_account_header"`
+	AllocationPolicy                 string                `json:"allocation_policy"`
+	PassiveCircuitBreakerDisabled    bool                  `json:"passive_circuit_breaker_disabled"`
+	IPQualityFilter                  model.IPQualityFilter `json:"ip_quality_filter"`
+	UpdatedAt                        string                `json:"updated_at"`
 }
 
 func platformToResponse(p model.Platform) PlatformResponse {
@@ -50,6 +53,7 @@ func platformToResponse(p model.Platform) PlatformResponse {
 		ReverseProxyFixedAccountHeader:   fixedHeader,
 		AllocationPolicy:                 p.AllocationPolicy,
 		PassiveCircuitBreakerDisabled:    p.PassiveCircuitBreakerDisabled,
+		IPQualityFilter:                  platform.NormalizeIPQualityFilter(p.IPQualityFilter),
 		UpdatedAt:                        time.Unix(0, p.UpdatedAtNs).UTC().Format(time.RFC3339Nano),
 	}
 }
@@ -76,6 +80,7 @@ type platformConfig struct {
 	ReverseProxyFixedAccountHeader   string
 	AllocationPolicy                 string
 	PassiveCircuitBreakerDisabled    bool
+	IPQualityFilter                  model.IPQualityFilter
 }
 
 func normalizePlatformMissAction(raw string) string {
@@ -121,6 +126,7 @@ func platformConfigFromModel(mp model.Platform) platformConfig {
 		ReverseProxyFixedAccountHeader:   normalizeHeaderFieldName(mp.ReverseProxyFixedAccountHeader),
 		AllocationPolicy:                 mp.AllocationPolicy,
 		PassiveCircuitBreakerDisabled:    mp.PassiveCircuitBreakerDisabled,
+		IPQualityFilter:                  platform.NormalizeIPQualityFilter(mp.IPQualityFilter),
 	}
 }
 
@@ -136,6 +142,7 @@ func (cfg platformConfig) toModel(id string, updatedAtNs int64) model.Platform {
 		ReverseProxyFixedAccountHeader:   cfg.ReverseProxyFixedAccountHeader,
 		AllocationPolicy:                 cfg.AllocationPolicy,
 		PassiveCircuitBreakerDisabled:    cfg.PassiveCircuitBreakerDisabled,
+		IPQualityFilter:                  platform.NormalizeIPQualityFilter(cfg.IPQualityFilter),
 		UpdatedAtNs:                      updatedAtNs,
 	}
 }
@@ -145,7 +152,7 @@ func (cfg platformConfig) toRuntime(id string) (*platform.Platform, error) {
 	if err != nil {
 		return nil, err
 	}
-	return platform.NewConfiguredPlatform(
+	plat := platform.NewConfiguredPlatform(
 		id,
 		cfg.Name,
 		compiledRegexFilters,
@@ -156,7 +163,9 @@ func (cfg platformConfig) toRuntime(id string) (*platform.Platform, error) {
 		cfg.ReverseProxyFixedAccountHeader,
 		cfg.AllocationPolicy,
 		cfg.PassiveCircuitBreakerDisabled,
-	), nil
+	)
+	plat.IPQualityFilter = platform.NormalizeIPQualityFilter(cfg.IPQualityFilter)
+	return plat, nil
 }
 
 func validatePlatformMissAction(raw string) *ServiceError {
@@ -264,6 +273,10 @@ func validatePlatformConfig(cfg *platformConfig, validateRegionFilters bool) *Se
 	if err := validatePlatformEmptyAccountConfig(cfg); err != nil {
 		return err
 	}
+	cfg.IPQualityFilter = platform.NormalizeIPQualityFilter(cfg.IPQualityFilter)
+	if err := platform.ValidateIPQualityFilter(cfg.IPQualityFilter); err != nil {
+		return invalidArg(err.Error())
+	}
 	return nil
 }
 
@@ -325,15 +338,16 @@ func (s *ControlPlaneService) GetPlatform(id string) (*PlatformResponse, error) 
 
 // CreatePlatformRequest holds create platform parameters.
 type CreatePlatformRequest struct {
-	Name                             *string  `json:"name"`
-	StickyTTL                        *string  `json:"sticky_ttl"`
-	RegexFilters                     []string `json:"regex_filters"`
-	RegionFilters                    []string `json:"region_filters"`
-	ReverseProxyMissAction           *string  `json:"reverse_proxy_miss_action"`
-	ReverseProxyEmptyAccountBehavior *string  `json:"reverse_proxy_empty_account_behavior"`
-	ReverseProxyFixedAccountHeader   *string  `json:"reverse_proxy_fixed_account_header"`
-	AllocationPolicy                 *string  `json:"allocation_policy"`
-	PassiveCircuitBreakerDisabled    *bool    `json:"passive_circuit_breaker_disabled"`
+	Name                             *string                `json:"name"`
+	StickyTTL                        *string                `json:"sticky_ttl"`
+	RegexFilters                     []string               `json:"regex_filters"`
+	RegionFilters                    []string               `json:"region_filters"`
+	ReverseProxyMissAction           *string                `json:"reverse_proxy_miss_action"`
+	ReverseProxyEmptyAccountBehavior *string                `json:"reverse_proxy_empty_account_behavior"`
+	ReverseProxyFixedAccountHeader   *string                `json:"reverse_proxy_fixed_account_header"`
+	AllocationPolicy                 *string                `json:"allocation_policy"`
+	PassiveCircuitBreakerDisabled    *bool                  `json:"passive_circuit_breaker_disabled"`
+	IPQualityFilter                  *model.IPQualityFilter `json:"ip_quality_filter"`
 }
 
 // CreatePlatform creates a new platform.
@@ -390,6 +404,9 @@ func (s *ControlPlaneService) CreatePlatform(req CreatePlatformRequest) (*Platfo
 	}
 	if req.PassiveCircuitBreakerDisabled != nil {
 		cfg.PassiveCircuitBreakerDisabled = *req.PassiveCircuitBreakerDisabled
+	}
+	if req.IPQualityFilter != nil {
+		cfg.IPQualityFilter = *req.IPQualityFilter
 	}
 	if err := validatePlatformConfig(&cfg, true); err != nil {
 		return nil, err
@@ -508,6 +525,13 @@ func (s *ControlPlaneService) UpdatePlatform(id string, patchJSON json.RawMessag
 	} else if ok {
 		cfg.PassiveCircuitBreakerDisabled = disabled
 	}
+	if raw, ok := patch["ip_quality_filter"]; ok {
+		f, verr := patch.ipQualityFilter(raw)
+		if verr != nil {
+			return nil, verr
+		}
+		cfg.IPQualityFilter = f
+	}
 	if err := validatePlatformConfig(&cfg, regionFiltersPatched); err != nil {
 		return nil, err
 	}
@@ -585,6 +609,8 @@ type PreviewFilterRequest struct {
 type PlatformSpecFilter struct {
 	RegexFilters  []string `json:"regex_filters"`
 	RegionFilters []string `json:"region_filters"`
+	// IPQualityFilter is applied when its Enabled flag is set.
+	IPQualityFilter *model.IPQualityFilter `json:"ip_quality_filter"`
 }
 
 // NodeSummary is the API response for a node.
@@ -608,6 +634,12 @@ type NodeSummary struct {
 	ReferenceLatencyMs               *float64  `json:"reference_latency_ms,omitempty"`
 	LastEgressUpdateAttempt          string    `json:"last_egress_update_attempt,omitempty"`
 	Tags                             []NodeTag `json:"tags"`
+	FraudScore                       *int      `json:"fraud_score,omitempty"`
+	IsBroadcast                      *bool     `json:"is_broadcast,omitempty"`
+	IsResidential                    *bool     `json:"is_residential,omitempty"`
+	IPQualityStatus                  string    `json:"ip_quality_status"` // success | partial | failed | unknown
+	IPQualityCheckedAt               string    `json:"ip_quality_checked_at,omitempty"`
+	IPQualityFailureReason           string    `json:"ip_quality_failure_reason,omitempty"`
 }
 
 // IsHealthyAndEnabled follows the node-summary health rule used by API/UI
@@ -664,6 +696,7 @@ func (s *ControlPlaneService) nodeEntryToSummary(h node.Hash, entry *node.NodeEn
 		if s.GeoIP != nil {
 			ns.Region = entry.GetRegion(s.GeoIP.Lookup)
 		}
+		s.applyNodeIPQuality(&ns, egressIP)
 	}
 
 	if leu := entry.LastEgressUpdate.Load(); leu > 0 {
@@ -724,6 +757,7 @@ func (s *ControlPlaneService) PreviewFilter(req PreviewFilterRequest) ([]NodeSum
 
 	var regexFilters node.TagFilter
 	var regionFilters []string
+	var ipQualityFilter model.IPQualityFilter
 
 	if hasPlatformID {
 		plat, ok := s.Pool.GetPlatform(*req.PlatformID)
@@ -732,6 +766,7 @@ func (s *ControlPlaneService) PreviewFilter(req PreviewFilterRequest) ([]NodeSum
 		}
 		regexFilters = plat.RegexFilters
 		regionFilters = plat.RegionFilters
+		ipQualityFilter = plat.IPQualityFilter
 	} else {
 		compiled, err := platform.CompileRegexFilters(req.PlatformSpec.RegexFilters)
 		if err != nil {
@@ -742,6 +777,18 @@ func (s *ControlPlaneService) PreviewFilter(req PreviewFilterRequest) ([]NodeSum
 		if err := platform.ValidateRegionFilters(regionFilters); err != nil {
 			return nil, invalidArg(err.Error())
 		}
+		if f := req.PlatformSpec.IPQualityFilter; f != nil {
+			ipQualityFilter = platform.NormalizeIPQualityFilter(*f)
+			if err := platform.ValidateIPQualityFilter(ipQualityFilter); err != nil {
+				return nil, invalidArg(err.Error())
+			}
+		}
+	}
+	// Preview evaluates quality itself so that a filter being drafted shows
+	// its effect before the platform is saved.
+	var qualityLookup platform.QualityLookupFunc
+	if s != nil && s.Quality != nil {
+		qualityLookup = s.Quality.Lookup
 	}
 
 	var subLookup node.SubLookupFunc
@@ -762,8 +809,70 @@ func (s *ControlPlaneService) PreviewFilter(req PreviewFilterRequest) ([]NodeSum
 				return true
 			}
 		}
+		if ipQualityFilter.Enabled {
+			var rec *quality.Record
+			if qualityLookup != nil {
+				rec = qualityLookup(entry.GetEgressIP())
+			}
+			if !platform.MatchIPQualityFilter(ipQualityFilter, rec) {
+				return true
+			}
+		}
 		result = append(result, s.nodeEntryToSummary(h, entry))
 		return true
 	})
 	return result, nil
+}
+
+// applyNodeIPQuality copies the quality record of a node's egress IP.
+func (s *ControlPlaneService) applyNodeIPQuality(ns *NodeSummary, egressIP netip.Addr) {
+	ns.IPQualityStatus = "unknown"
+	if s == nil || s.Quality == nil {
+		return
+	}
+	rec := s.Quality.Lookup(egressIP)
+	if rec == nil {
+		return
+	}
+	ns.FraudScore, ns.IsBroadcast, ns.IsResidential = rec.FraudScore, rec.IsBroadcast, rec.IsResidential
+	if rec.LastAttemptFailed() {
+		ns.IPQualityFailureReason = rec.Reason
+	}
+	if rec.HasData() {
+		ns.IPQualityStatus = string(rec.Status)
+	} else {
+		ns.IPQualityStatus = "failed"
+	}
+	if rec.CheckedAtNs > 0 {
+		ns.IPQualityCheckedAt = time.Unix(0, rec.CheckedAtNs).UTC().Format(time.RFC3339Nano)
+	}
+}
+
+// IPQualityOverview returns the quality statistics shown on the dashboard.
+// PoolEgressIPs counts the distinct egress IPs currently in the node pool, so
+// the share without any record can be told from failed lookups.
+// RetryFailedIPQuality makes every failed quality lookup due again. It
+// returns how many records were requeued.
+func (s *ControlPlaneService) RetryFailedIPQuality() int {
+	if s == nil || s.Quality == nil {
+		return 0
+	}
+	return s.Quality.RetryFailed()
+}
+
+func (s *ControlPlaneService) IPQualityOverview() (quality.Stats, int) {
+	if s == nil || s.Quality == nil {
+		return quality.Stats{}, 0
+	}
+	if s.Pool == nil {
+		return s.Quality.Snapshot(nil), 0
+	}
+	poolIPs := make(map[netip.Addr]struct{}, 1024)
+	s.Pool.Range(func(_ node.Hash, entry *node.NodeEntry) bool {
+		if ip := entry.GetEgressIP(); ip.IsValid() {
+			poolIPs[ip.Unmap()] = struct{}{}
+		}
+		return true
+	})
+	return s.Quality.Snapshot(func(ip netip.Addr) bool { _, ok := poolIPs[ip]; return ok }), len(poolIPs)
 }

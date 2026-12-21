@@ -347,6 +347,9 @@ func (a *resinApp) startBackgroundServices() {
 	a.topoRuntime.probeMgr.Start()
 	log.Println("Probe manager started (batch 2)")
 
+	a.topoRuntime.quality.Start()
+	log.Println("IP quality manager started (batch 2)")
+
 	a.requestlogSvc.Start()
 	log.Println("Request log service started (batch 2)")
 
@@ -380,6 +383,7 @@ func (a *resinApp) buildNetworkServers(engine *state.StateEngine) error {
 		Scheduler:      a.topoRuntime.scheduler,
 		Router:         a.topoRuntime.router,
 		ProbeMgr:       a.topoRuntime.probeMgr,
+		Quality:        a.topoRuntime.quality,
 		GeoIP:          a.geoSvc,
 		MatcherRuntime: a.accountMatcher,
 	}
@@ -569,6 +573,9 @@ func (a *resinApp) shutdown(ctx context.Context) {
 
 	a.topoRuntime.probeMgr.Stop()
 	log.Println("Probe manager stopped")
+
+	a.topoRuntime.quality.Stop()
+	log.Println("IP quality manager stopped")
 
 	a.geoSvc.Stop()
 	log.Println("GeoIP service stopped")

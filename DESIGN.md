@@ -517,6 +517,17 @@ ProbeManager 采用 **双优先级队列 + 固定 worker 池** 的调度模型�
 
 另外，如果节点的 Outbound 为空，跳过对其的探测，而不是记做失败。不能因为 Outbound 为空而把一个节点熔断。
 
+### IP 质量探测
+按**出口 IP**维度检测节点纯净度，与节点健康完全隔离；查询失败不影响熔断与延迟统计。
+
+* 数据模型：`quality.Record` 按 IP 记录 `fraud_score`（0-100，越低越纯净）、`is_broadcast`（广播/原生）、`is_residential`（住宅/机房）、状态（`success|partial|failed`）、`reason`（最近一次失败的错误）、`checked_at` 与 `attempted_at`。任一字段缺失即为 partial；检测失败保留旧数据并记录失败原因，`attempted_at > checked_at` 表示最近一次查询失败。
+* 失败分类（看板展示）：`timeout`（慢节点超时）、`tls`（路径上存在 TLS 劫持，不做证书跳过以免节点伪造结果）、`egress_changed`（查询期间出口变化，数据归档到实际出口）、`http_status`、`other`。
+* 调度：quality.Manager 独立于 ProbeManager，13～17 秒扫描一次全局节点池，对"无记录、已过期（默认 7 天）或失败退避到期（默认 10 分钟）"的出口 IP 入队。按 IP 去重；多节点共享出口 IP 时只选一个**健康**节点（有出站、未熔断、未被订阅禁用）查询，坏节点不会拖累同 IP 的查询；某 IP 的所有节点都不健康时跳过检测，待任一节点恢复后自动重查。
+* 执行：固定 worker 池 + 全局 QPS 令牌（默认并发 4、QPS 5）。查询**通过节点出站**访问 `{ip_quality_url}`（GET），接口回显访问来源（即节点出口 IP）的质量信息，因此无需 IP 参数；按 IP 去重，同一出口 IP 只选一个节点查询。响应为 ippure 兼容 JSON：`{"ip":"...","fraudScore":0,"isBroadcast":false,"isResidential":true}`。若接口回显的 IP 与扫描时的出口 IP 不一致（出口在查询间隙变化），数据归档到回显 IP，原目标保持未知等待重查。
+* 开关：`ip_quality_enabled` 且接口地址非空才运行。默认启用，内置数据源 `https://my.123169.xyz/v1/info`（ippure 兼容的第三方服务，与 SublinkPro 使用的默认源相同；可在系统配置中替换为自建或其他来源）。
+* 持久化：定期（默认 5 秒）批量写入 state.db 的 `ip_quality` 表，重启后不重复查询。
+* 联动：某个 IP 的质量数据变化时，通知所有启用了质量筛选的平台重新评估以该 IP 为出口的节点（进出可路由视图即时生效）；质量源开关切换时全量重建平台视图。
+
 ## GeoIP 服务
 
 Resin 内置了 GeoIP 服务，用于支持 Platform 的 RegionFilters 功能。
@@ -558,7 +569,11 @@ Resin 内置了 GeoIP 服务，用于支持 Platform 的 RegionFilters 功能。
 
 
 ### 随机路由算法
-随机模式采用 **P2C** 算法，结合延迟与负载进行加权选择。
+随机模式采用 **P2C** 算法，结合延迟与负载进行加权选择。平台启用 IP 质量筛选时，先从可路由集合随机抽取最多 8 个候选，保留质量排名最好的两个：质量排名不同时质量直接决胜（欺诈评分为主，广播 +2、机房 +2），排名相同时再按分配策略打分比较。这样"质量从高到低"优先选用，落到更差 IP 的概率随抽样数指数衰减。
+
+#### IP 质量排名
+* 无质量记录或无欺诈评分的出口 IP 排名最差（409），确保质量筛选平台优先使用已确认的优质 IP。
+* 排名 = fraud_score × 4 + 广播(1) + 机房(2)：1 分欺诈评分的差距大于类型与住宅属性的总和。
 
 #### 选择流程
 若可路由集合为空：路由失败。
@@ -646,7 +661,8 @@ Resin 项目中所有的数据库都设计为单写，不会有多进程写入�
 ### SQLite 数据模型
 #### state.db
 * system_config(config_json, version, updated_at_ns)
-* platforms(id PK, name UNIQUE, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, updated_at_ns)
+* platforms(id PK, name UNIQUE, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, ip_quality_filter_json, updated_at_ns)
+* ip_quality(ip PK, record_json, updated_at_ns)
 * subscriptions(id PK, name, url, update_interval_ns, enabled, default_routing_disabled, ephemeral, chain_proxy, chain_relay, created_at_ns, updated_at_ns)
 * account_header_rules(url_prefix PK, headers_json, updated_at_ns)
 
@@ -1252,6 +1268,13 @@ Body（partial patch 示例）：
   "reverse_proxy_fixed_account_header": "Authorization\nX-Account-Id",
   "allocation_policy": "BALANCED|PREFER_LOW_LATENCY|PREFER_IDLE_IP",
   "passive_circuit_breaker_disabled": false,
+  "ip_quality_filter": {
+    "enabled": false,
+    "max_fraud_score": 30,
+    "ip_type": "ANY|NATIVE|BROADCAST",
+    "residential": "ANY|RESIDENTIAL|DATACENTER",
+    "allow_unknown": false
+  },
   "updated_at": "2026-02-10T12:34:56Z"
 }
 ```
@@ -1286,7 +1309,7 @@ Body：
 字段要求：
 
 * 必填字段：`name`
-* 可选字段：`sticky_ttl`、`regex_filters`、`region_filters`、`reverse_proxy_miss_action`、`reverse_proxy_empty_account_behavior`、`reverse_proxy_fixed_account_header`、`allocation_policy`、`passive_circuit_breaker_disabled`
+* 可选字段：`sticky_ttl`、`regex_filters`、`region_filters`、`reverse_proxy_miss_action`、`reverse_proxy_empty_account_behavior`、`reverse_proxy_fixed_account_header`、`allocation_policy`、`passive_circuit_breaker_disabled`、`ip_quality_filter`
 * 不可传字段：`id`、`updated_at`、`routable_node_count`
 * 省略可选字段时，平台策略字段使用当前环境变量默认平台设置（`RESIN_DEFAULT_PLATFORM_*`）对应值；`passive_circuit_breaker_disabled` 默认 `false`
 
@@ -1297,6 +1320,7 @@ Body：
 * `regex_filters`：节点标签过滤规则列表，语义与校验见“节点标签过滤规则”。
 * `region_filters`：每项为 ISO 3166-1 alpha-2 小写代码。
 * 枚举字段：`reverse_proxy_miss_action` 仅 `TREAT_AS_EMPTY|REJECT`；`reverse_proxy_empty_account_behavior` 仅 `RANDOM|FIXED_HEADER|ACCOUNT_HEADER_RULE`；`allocation_policy` 仅 `BALANCED|PREFER_LOW_LATENCY|PREFER_IDLE_IP`。
+* `ip_quality_filter`：多维度 IP 质量筛选对象。`max_fraud_score` 为 0-100 整数（0 表示不限）；`ip_type` 仅 `ANY|NATIVE|BROADCAST`；`residential` 仅 `ANY|RESIDENTIAL|DATACENTER`；`allow_unknown` 放行未检测、失败或数据不全的出口 IP（默认 false，即未知 IP 不合格）。筛选启用时，不满足任一启用维度的节点不会进入平台可路由视图。
 * `passive_circuit_breaker_disabled`：布尔值。设为 `true` 后，此 Platform 的用户代理请求失败不会增加节点熔断计数；主动探测不受影响。成功请求仍会清除节点连续失败计数并可恢复熔断节点。
 * 组合约束：当 `reverse_proxy_empty_account_behavior=FIXED_HEADER` 时，`reverse_proxy_fixed_account_header` 必填；其值支持多行，每行一个合法 HTTP Header 字段名（会按顺序尝试提取）。
 
@@ -1326,7 +1350,7 @@ Body（partial patch 示例）：
 字段要求：
 
 * 必填字段：无
-* 可改字段：`name`、`sticky_ttl`、`regex_filters`、`region_filters`、`reverse_proxy_miss_action`、`reverse_proxy_empty_account_behavior`、`reverse_proxy_fixed_account_header`、`allocation_policy`、`passive_circuit_breaker_disabled`
+* 可改字段：`name`、`sticky_ttl`、`regex_filters`、`region_filters`、`reverse_proxy_miss_action`、`reverse_proxy_empty_account_behavior`、`reverse_proxy_fixed_account_header`、`allocation_policy`、`passive_circuit_breaker_disabled`、`ip_quality_filter`
 * 不可改字段：`id`、`updated_at`、`routable_node_count`
 
 关键校验：与“创建平台”一致。
@@ -2122,7 +2146,43 @@ API 阻塞到更新完成
 { "status": "ok" }
 ```
 
-### 数据统计（用于 Dashboard）
+### IP 质量（用于 Dashboard）
+
+**GET** `/metrics/snapshots/ip-quality`
+
+返回节点池出口 IP 的质量统计快照：
+
+```json
+{
+  "generated_at": "2026-12-21T12:00:00Z",
+  "ip_quality": {
+    "enabled": true,
+    "records": 1200,
+    "with_data": 1180,
+    "success": 1100,
+    "partial": 80,
+    "failed": 20,
+    "pending": 5,
+    "avg_fraud_score": 22.5,
+    "fraud_buckets": {"excellent": 300, "great": 400, "good": 200, "medium": 150, "poor": 90, "very_poor": 40},
+    "native": 900,
+    "broadcast": 280,
+    "residential": 640,
+    "datacenter": 540,
+    "last_lookup_at": "2026-12-21T11:59:58Z"
+  },
+  "pool_egress_ips": 1250,
+  "source_url": "https://ippure.example.com/v1/info",
+  "ttl": "168h",
+  "qps": 5
+}
+```
+
+* `records`：已有质量记录的出口 IP 数（含失败记录）。`pool_egress_ips`：节点池去重出口 IP 总数；两者之差即尚未检测的 IP。
+* `fraud_buckets`：按欺诈评分分级的 IP 数（excellent 0-10、great 11-30、good 31-50、medium 51-70、poor 71-89、very_poor 90+）。
+* 节点摘要（`GET /nodes`、`GET /platforms/preview-filter`）附带 `fraud_score`、`is_broadcast`、`is_residential`、`ip_quality_status`（`success|partial|failed|unknown`）与 `ip_quality_checked_at`。
+
+## 数据统计（用于 Dashboard）
 
 #### 目标
 * 为 Dashboard 提供只读查询接口，不在 API 层做二次聚合业务逻辑。
@@ -2457,6 +2517,16 @@ Resin 托管节点的默认域名解析使用 `RESIN_NODE_DNS_UPSTREAMS` 的环�
 Resin 支持通过 API (`PATCH /system/config`) 动态调整大部分全局运行参数。配置文件存储于数据库。
 以下所有配置项支持热更新。
 
+IP 质量检测（quality.Manager）：
+* `ip_quality_enabled`：总开关。默认 `true`。
+* `ip_quality_url`：ippure 兼容接口地址。查询通过节点出站访问该地址，接口返回访问来源 IP 的质量 JSON。默认 `https://my.123169.xyz/v1/info`（第三方服务，可替换）。
+* `ip_quality_ttl`：成功结果有效期。默认 `168h`（7 天），最小 30s。
+* `ip_quality_fail_backoff`：查询失败后的重试退避。默认 `10m`。
+* `ip_quality_concurrency`：查询并发数。默认 `16`，最小 1。
+* `ip_quality_qps`：每秒查询上限。默认 `5`，须大于 0。
+* `ip_quality_timeout`：单次查询超时。默认 `15s`，最小 1s。
+* `POST /quality/actions/retry-failed`：把所有失败的质量查询立即重新排队，无需等待退避。
+
 #### 基础设置
 资源下载（订阅/GeoIP）HTTP 请求固定携带 User-Agent。默认值为 `clash.meta`。
 
@@ -2522,14 +2592,16 @@ WebUI 分为登录态与控制台态。未登录时进入登录页；登录后�
 * 节点健康率
 * 活跃租约数
 
-下方是图表网格，包含吞吐趋势、连接峰值、节点延迟分布、节点池趋势、请求统计、流量累计、探测任务量。页面会显示加载/错误提示条。
+下方是图表网格，包含吞吐趋势、连接峰值、节点延迟分布、节点池趋势、请求统计、流量累计、探测任务量、IP 质量。页面会显示加载/错误提示条。
+
+IP 质量面板展示出口 IP 总数、已检测数与占比、平均欺诈评分、优质占比（评分 ≤ 30）、待处理数（未检测/失败/排队），以及欺诈评分分布、IP 类型（原生/广播）与住宅属性（住宅/机房）三条堆叠条形图和数据源摘要。检测未启用时显示引导提示。
 
 ## 平台管理
 顶部是平台列表头部，右侧有搜索、新建、刷新。
 
 主体使用卡片网格展示平台，每张卡片显示平台名称、类型、过滤器数量、租约时长、可路由节点数与更新时间，底部有分页。
 
-点击“新建”会弹出新建平台表单，包含名称、租约时长、反代策略、分配策略、Account 提取 Header、正则过滤与地区过滤。点击平台卡片进入平台详情页。
+点击“新建”会弹出新建平台表单，包含名称、租约时长、反代策略、分配策略、Account 提取 Header、正则过滤、地区过滤与 IP 质量筛选（欺诈评分上限、IP 类型、住宅属性、放行未知）。平台卡片与详情页展示筛选摘要。点击平台卡片进入平台详情页。
 
 ## 平台详情
 页面顶部有“返回列表”和“刷新”按钮。
@@ -2555,7 +2627,7 @@ WebUI 分为登录态与控制台态。未登录时进入登录页；登录后�
 ## 节点池
 顶部为多条件过滤区，支持节点名、平台、订阅、区域、出口 IP、状态筛选，并提供刷新/重置按钮。
 
-中部为节点表格，展示节点标签、出口、延迟、探测时间、失败次数、状态、创建时间等，并支持分页。
+中部为节点表格，展示节点标签、出口、区域、IP 质量（评分/原生/广播/住宅/机房）、延迟、探测时间、失败次数、状态、创建时间等，并支持分页。
 
 点击表格行打开节点详情 Drawer，展示节点状态、别名标签与运维操作（出口探测、延迟探测）。
 
@@ -2587,7 +2659,7 @@ WebUI 分为登录态与控制台态。未登录时进入登录页；登录后�
 
 ## 系统配置
 页面采用左右布局：
-* 左侧主区：运行时配置表单（基础/健康检查、请求日志、探测与路由、持久化）与静态配置只读信息。
+* 左侧主区：运行时配置表单（基础/健康检查、请求日志、探测与路由（含 IP 质量检测）、持久化）与静态配置只读信息。
 * 右侧侧栏：变更摘要、字段变更列表、Patch JSON 预览（可手动编辑）、保存与重置草稿按钮。
 
 ## 登录页

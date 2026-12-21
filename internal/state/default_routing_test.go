@@ -13,11 +13,23 @@ func TestSubscriptionDefaultRoutingMigrationAndPersistence(t *testing.T) {
 	if err := repo.UpsertSubscription(sub); err != nil {
 		t.Fatal(err)
 	}
+	// Recreate a real pre-feature version and upgrade its existing row. The
+	// migrations newer than the one under test must be undone too.
+	for _, name := range []string{
+		"000013_ip_quality.down.sql",
+		"000012_platforms_add_ip_quality_filter.down.sql",
+		"000011_subscription_default_routing.down.sql",
+	} {
+		down, err := migrationsFS.ReadFile("migrations/state/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.db.Exec(string(down)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	down, err := migrationsFS.ReadFile("migrations/state/000011_subscription_default_routing.down.sql")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := repo.db.Exec(string(down)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.db.Exec("UPDATE schema_migrations SET version = 10"); err != nil {

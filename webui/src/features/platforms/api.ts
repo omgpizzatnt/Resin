@@ -1,5 +1,6 @@
 import { apiRequest } from "../../lib/api-client";
 import type {
+  IPQualityFilter,
   ListPlatformLeasesInput,
   PageResponse,
   Platform,
@@ -18,6 +19,7 @@ type ApiPlatform = Omit<Platform, "regex_filters" | "region_filters"> & {
   reverse_proxy_empty_account_behavior?: Platform["reverse_proxy_empty_account_behavior"] | null;
   reverse_proxy_fixed_account_header?: string | null;
   passive_circuit_breaker_disabled?: boolean | null;
+  ip_quality_filter?: Partial<IPQualityFilter> | null;
 };
 
 type ApiPlatformLease = Partial<PlatformLease>;
@@ -29,9 +31,27 @@ function parseMissAction(raw: ApiPlatform["reverse_proxy_miss_action"]): Platfor
   throw new Error(`invalid reverse_proxy_miss_action: ${String(raw)}`);
 }
 
+function parseIPQualityEnum<T extends string>(raw: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof raw === "string" && (allowed as readonly string[]).includes(raw) ? (raw as T) : fallback;
+}
+
+export function normalizeIPQualityFilter(raw: Partial<IPQualityFilter> | null | undefined): IPQualityFilter {
+  return {
+    enabled: raw?.enabled === true,
+    max_fraud_score:
+      typeof raw?.max_fraud_score === "number" && raw.max_fraud_score >= 0 && raw.max_fraud_score <= 100
+        ? raw.max_fraud_score
+        : 0,
+    ip_type: parseIPQualityEnum(raw?.ip_type, ["ANY", "NATIVE", "BROADCAST"], "ANY"),
+    residential: parseIPQualityEnum(raw?.residential, ["ANY", "RESIDENTIAL", "DATACENTER"], "ANY"),
+    allow_unknown: raw?.allow_unknown === true,
+  };
+}
+
 function normalizePlatform(raw: ApiPlatform): Platform {
   return {
     ...raw,
+    ip_quality_filter: normalizeIPQualityFilter(raw.ip_quality_filter),
     reverse_proxy_miss_action: parseMissAction(raw.reverse_proxy_miss_action),
     regex_filters: Array.isArray(raw.regex_filters) ? raw.regex_filters : [],
     region_filters: Array.isArray(raw.region_filters) ? raw.region_filters : [],

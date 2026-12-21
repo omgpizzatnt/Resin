@@ -1,4 +1,7 @@
 import type {
+  IPQualityFilter,
+  IPQualityIPType,
+  IPQualityResidential,
   PlatformAllocationPolicy,
   PlatformEmptyAccountBehavior,
   PlatformMissAction,
@@ -9,6 +12,21 @@ export const allocationPolicies: PlatformAllocationPolicy[] = [
   "PREFER_LOW_LATENCY",
   "PREFER_IDLE_IP",
 ];
+
+export const ipQualityIPTypes: IPQualityIPType[] = ["ANY", "NATIVE", "BROADCAST"];
+export const ipQualityResidentials: IPQualityResidential[] = ["ANY", "RESIDENTIAL", "DATACENTER"];
+
+export const ipQualityIPTypeLabel: Record<IPQualityIPType, string> = {
+  ANY: "不限",
+  NATIVE: "仅原生 IP",
+  BROADCAST: "仅广播 IP",
+};
+
+export const ipQualityResidentialLabel: Record<IPQualityResidential, string> = {
+  ANY: "不限",
+  RESIDENTIAL: "仅住宅 IP",
+  DATACENTER: "仅机房 IP",
+};
 
 export const missActions: PlatformMissAction[] = ["TREAT_AS_EMPTY", "REJECT"];
 
@@ -34,3 +52,25 @@ export const emptyAccountBehaviorLabel: Record<PlatformEmptyAccountBehavior, str
   FIXED_HEADER: "提取指定请求头作为 Account",
   ACCOUNT_HEADER_RULE: "按照全局请求头规则提取 Account",
 };
+
+// Summarizes a filter for compact display, e.g. "评分≤30 · 原生 · 住宅".
+export function describeIPQualityFilter(
+  filter: IPQualityFilter,
+  t: (text: string, options?: Record<string, unknown>) => string,
+): string {
+  if (!filter.enabled) {
+    return t("未启用");
+  }
+  const parts: string[] = [];
+  parts.push(filter.max_fraud_score > 0 ? t("评分≤{{score}}", { score: filter.max_fraud_score }) : t("评分不限"));
+  if (filter.ip_type !== "ANY") {
+    parts.push(t(ipQualityIPTypeLabel[filter.ip_type]));
+  }
+  if (filter.residential !== "ANY") {
+    parts.push(t(ipQualityResidentialLabel[filter.residential]));
+  }
+  if (filter.allow_unknown) {
+    parts.push(t("放行未知"));
+  }
+  return parts.join(" · ");
+}

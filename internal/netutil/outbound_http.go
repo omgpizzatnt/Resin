@@ -36,6 +36,9 @@ type OutboundHTTPOptions struct {
 	// lifecycle for metrics. Set by probe callers to count outbound connections;
 	// left nil for download callers (GeoIP, subscription) to exclude from stats.
 	OnConnLifecycle func(op ConnLifecycleOp)
+	// MaxBodyBytes bounds the response body; a larger body fails the request.
+	// Zero means unlimited.
+	MaxBodyBytes int64
 }
 
 // OutboundHTTPResult retains the actual connection's relay on success and failure.
@@ -127,9 +130,16 @@ func HTTPGetViaOutbound(
 		return result, fmt.Errorf("outbound fetch: unexpected status %d from %s", resp.StatusCode, url)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	var reader io.Reader = resp.Body
+	if opts.MaxBodyBytes > 0 {
+		reader = io.LimitReader(resp.Body, opts.MaxBodyBytes+1)
+	}
+	body, err := io.ReadAll(reader)
 	if err != nil {
 		return result, err
+	}
+	if opts.MaxBodyBytes > 0 && int64(len(body)) > opts.MaxBodyBytes {
+		return result, fmt.Errorf("outbound fetch: response body exceeds %d bytes from %s", opts.MaxBodyBytes, url)
 	}
 
 	result.Body = body

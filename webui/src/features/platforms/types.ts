@@ -1,6 +1,17 @@
 export type PlatformMissAction = "TREAT_AS_EMPTY" | "REJECT";
 export type PlatformEmptyAccountBehavior = "RANDOM" | "FIXED_HEADER" | "ACCOUNT_HEADER_RULE";
 export type PlatformAllocationPolicy = "BALANCED" | "PREFER_LOW_LATENCY" | "PREFER_IDLE_IP";
+export type IPQualityIPType = "ANY" | "NATIVE" | "BROADCAST";
+export type IPQualityResidential = "ANY" | "RESIDENTIAL" | "DATACENTER";
+
+// Restricts a platform to egress IPs whose quality satisfies every dimension.
+export type IPQualityFilter = {
+  enabled: boolean;
+  max_fraud_score: number; // 0 = unlimited
+  ip_type: IPQualityIPType;
+  residential: IPQualityResidential;
+  allow_unknown: boolean;
+};
 
 export type Platform = {
   id: string;
@@ -14,6 +25,7 @@ export type Platform = {
   reverse_proxy_fixed_account_header: string;
   allocation_policy: PlatformAllocationPolicy;
   passive_circuit_breaker_disabled: boolean;
+  ip_quality_filter: IPQualityFilter;
   updated_at: string;
 };
 
@@ -34,6 +46,7 @@ export type PlatformCreateInput = {
   reverse_proxy_fixed_account_header?: string;
   allocation_policy?: PlatformAllocationPolicy;
   passive_circuit_breaker_disabled?: boolean;
+  ip_quality_filter?: IPQualityFilter;
 };
 
 export type PlatformUpdateInput = {
@@ -46,6 +59,7 @@ export type PlatformUpdateInput = {
   reverse_proxy_fixed_account_header?: string;
   allocation_policy?: PlatformAllocationPolicy;
   passive_circuit_breaker_disabled?: boolean;
+  ip_quality_filter?: IPQualityFilter;
 };
 
 export type PlatformLease = {

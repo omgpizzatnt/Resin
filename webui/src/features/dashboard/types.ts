@@ -139,3 +139,27 @@ export type DashboardPlatformData = {
   snapshot_platform_node_pool: SnapshotPlatformNodePool;
   snapshot_latency_platform: SnapshotNodeLatencyDistribution;
 };
+
+export type IPQualityFraudBucketKey = "excellent" | "great" | "good" | "medium" | "poor" | "very_poor";
+
+export type SnapshotIPQuality = {
+  generated_at: string;
+  enabled: boolean;
+  pool_egress_ips: number;
+  records: number;
+  with_data: number;
+  success: number;
+  partial: number;
+  failed: number;
+  pending: number;
+  avg_fraud_score: number | null;
+  fraud_buckets: Record<IPQualityFraudBucketKey, number>;
+  native: number;
+  broadcast: number;
+  residential: number;
+  datacenter: number;
+  failure_reasons: Record<string, number>;
+  last_lookup_at: string;
+  source_url: string;
+  ttl: string;
+};

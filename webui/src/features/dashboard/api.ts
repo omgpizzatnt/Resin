@@ -2,6 +2,8 @@ import { apiRequest } from "../../lib/api-client";
 import { alignTrendWindow, getTrendBucketWidth } from "./trend-aggregation";
 import type {
   DashboardGlobalData,
+  IPQualityFraudBucketKey,
+  SnapshotIPQuality,
   DashboardPlatformData,
   HistoryAccessLatencyResponse,
   HistoryLeaseLifetimeResponse,
@@ -686,5 +688,47 @@ export async function getDashboardPlatformData(platformId: string, window: TimeW
     ...realtime,
     ...history,
     ...snapshot,
+  };
+}
+
+const FRAUD_BUCKETS: IPQualityFraudBucketKey[] = ["excellent", "great", "good", "medium", "poor", "very_poor"];
+
+export async function retryFailedIPQuality(): Promise<number> {
+  const raw = await apiRequest<{ requeued?: number }>(`/api/v1/quality/actions/retry-failed`, {
+    method: "POST",
+  });
+  return toNumber(raw.requeued);
+}
+
+export async function getSnapshotIPQuality(): Promise<SnapshotIPQuality> {
+  const raw = await apiRequest<Record<string, unknown>>(`${basePath}/snapshots/ip-quality`);
+  const stats = (raw.ip_quality ?? {}) as Record<string, unknown>;
+  const buckets = (stats.fraud_buckets ?? {}) as Record<string, unknown>;
+  const avg = stats.avg_fraud_score;
+  return {
+    generated_at: toString(raw.generated_at),
+    enabled: stats.enabled === true,
+    pool_egress_ips: toNumber(raw.pool_egress_ips),
+    records: toNumber(stats.records),
+    with_data: toNumber(stats.with_data),
+    success: toNumber(stats.success),
+    partial: toNumber(stats.partial),
+    failed: toNumber(stats.failed),
+    pending: toNumber(stats.pending),
+    avg_fraud_score: typeof avg === "number" && Number.isFinite(avg) ? avg : null,
+    fraud_buckets: Object.fromEntries(FRAUD_BUCKETS.map((key) => [key, toNumber(buckets[key])])) as SnapshotIPQuality["fraud_buckets"],
+    native: toNumber(stats.native),
+    broadcast: toNumber(stats.broadcast),
+    residential: toNumber(stats.residential),
+    datacenter: toNumber(stats.datacenter),
+    failure_reasons: Object.fromEntries(
+      (["timeout", "tls", "connection_reset", "egress_changed", "http_status", "other"] as const).map((key) => [
+        key,
+        toNumber((stats.failure_reasons as Record<string, unknown> | undefined)?.[key]),
+      ]),
+    ) as SnapshotIPQuality["failure_reasons"],
+    last_lookup_at: toString(stats.last_lookup_at),
+    source_url: toString(raw.source_url),
+    ttl: toString(raw.ttl),
   };
 }

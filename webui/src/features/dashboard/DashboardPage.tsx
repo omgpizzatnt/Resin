@@ -16,6 +16,7 @@ import {
   getDashboardGlobalSnapshotData,
 } from "./api";
 import type { DashboardGlobalData, LatencyBucket, TimeWindow } from "./types";
+import { IPQualityPanel } from "./IPQualityPanel";
 import { aggregateTrendInput, getThroughputAxisMax, getTrendBucketWidth, type TrendPoint } from "./trend-aggregation";
 
 type RangeKey = "15m" | "1h" | "6h" | "24h";
@@ -1122,6 +1123,8 @@ export function DashboardPage() {
             <span>{t("窗口内总流量")} {formatBytes(totalTrafficBytes)}</span>
           </div>
         </Card>
+
+        <IPQualityPanel />
 
         <Card className="dashboard-panel">
           <div className="dashboard-panel-header">

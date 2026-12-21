@@ -1,12 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Resinat/Resin/internal/model"
+	"github.com/Resinat/Resin/internal/platform"
 )
 
 type mergePatch map[string]any
@@ -131,4 +135,24 @@ func parseHTTPAbsoluteURL(field, value string) (*url.URL, *ServiceError) {
 		return nil, invalidArg(fmt.Sprintf("%s: must be an http/https absolute URL", field))
 	}
 	return u, nil
+}
+
+// ipQualityFilter decodes the ip_quality_filter patch value. Unknown keys are
+// rejected so a typo cannot silently leave a dimension unset.
+func (p mergePatch) ipQualityFilter(raw any) (model.IPQualityFilter, *ServiceError) {
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return model.IPQualityFilter{}, invalidArg("ip_quality_filter: must be an object")
+	}
+	var f model.IPQualityFilter
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		return model.IPQualityFilter{}, invalidArg("ip_quality_filter: " + err.Error())
+	}
+	f = platform.NormalizeIPQualityFilter(f)
+	if err := platform.ValidateIPQualityFilter(f); err != nil {
+		return model.IPQualityFilter{}, invalidArg(err.Error())
+	}
+	return f, nil
 }

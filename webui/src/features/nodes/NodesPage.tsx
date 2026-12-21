@@ -576,6 +576,54 @@ export function NodesPage() {
       },
     }),
     col.display({
+      id: "ip_quality",
+      header: t("IP 质量"),
+      cell: (info) => {
+        const node = info.row.original;
+        if (!node.egress_ip || !node.ip_quality_status || node.ip_quality_status === "unknown") {
+          return <span style={{ color: "var(--text-muted)" }}>{t("未检测")}</span>;
+        }
+        if (node.ip_quality_status === "failed") {
+          return <span style={{ color: "#e23b3b" }}>{t("检测失败")}</span>;
+        }
+        const scoreColor =
+          node.fraud_score != null
+            ? node.fraud_score <= 30
+              ? "#12a56f"
+              : node.fraud_score <= 50
+                ? "#b5cf2b"
+                : node.fraud_score <= 70
+                  ? "#f0a01b"
+                  : "#e23b3b"
+            : undefined;
+        const title = [
+          node.fraud_score != null ? `${t("欺诈评分")}: ${node.fraud_score}` : null,
+          node.is_broadcast != null ? (node.is_broadcast ? t("广播 IP") : t("原生 IP")) : null,
+          node.is_residential != null ? (node.is_residential ? t("住宅 IP") : t("机房 IP")) : null,
+          node.ip_quality_failure_reason ? `${t("失败原因")}: ${node.ip_quality_failure_reason}` : null,
+          node.ip_quality_status === "partial" ? t("数据不全") : null,
+        ]
+          .filter(Boolean)
+          .join(" / ");
+        return (
+          <div
+            style={{ maxWidth: "160px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            title={title}
+          >
+            {node.fraud_score != null ? (
+              <span style={{ color: scoreColor, fontWeight: 600 }}>
+                {t("评分")} {node.fraud_score}
+              </span>
+            ) : (
+              <span style={{ color: "var(--text-muted)" }}>{t("数据不全")}</span>
+            )}
+            {node.is_broadcast != null ? <span> / {node.is_broadcast ? t("原生") : t("广播")}</span> : null}
+            {node.is_residential != null ? <span> / {node.is_residential ? t("住宅") : t("机房")}</span> : null}
+          </div>
+        );
+      },
+    }),
+    col.display({
       id: "reference_latency_ms",
       header: t("参考延迟"),
       cell: (info) => {

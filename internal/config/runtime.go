@@ -23,6 +23,18 @@ type RuntimeConfig struct {
 	LatencyTestURL     string   `json:"latency_test_url"`
 	LatencyAuthorities []string `json:"latency_authorities"`
 
+	// IP quality
+	IPQualityEnabled bool   `json:"ip_quality_enabled"`
+	IPQualityURL     string `json:"ip_quality_url"`
+	// Alternative ippure-compatible sources tried in order when the primary
+	// URL fails for a node.
+	IPQualityFallbackURLs []string `json:"ip_quality_fallback_urls"`
+	IPQualityTTL          Duration `json:"ip_quality_ttl"`
+	IPQualityFailBackoff  Duration `json:"ip_quality_fail_backoff"`
+	IPQualityConcurrency  int      `json:"ip_quality_concurrency"`
+	IPQualityQPS          float64  `json:"ip_quality_qps"`
+	IPQualityTimeout      Duration `json:"ip_quality_timeout"`
+
 	// P2C
 	P2CLatencyWindow   Duration `json:"p2c_latency_window"`
 	LatencyDecayWindow Duration `json:"latency_decay_window"`
@@ -51,10 +63,58 @@ func NewDefaultRuntimeConfig() *RuntimeConfig {
 		LatencyTestURL:     "https://www.gstatic.com/generate_204",
 		LatencyAuthorities: []string{"gstatic.com", "google.com", "cloudflare.com", "github.com"},
 
+		IPQualityEnabled:      true,
+		IPQualityURL:          DefaultIPQualityURL,
+		IPQualityFallbackURLs: []string{DefaultIPQualityFallbackURL},
+		IPQualityTTL:          Duration(7 * 24 * time.Hour),
+		IPQualityFailBackoff:  Duration(10 * time.Minute),
+		IPQualityConcurrency:  16,
+		IPQualityQPS:          5,
+		IPQualityTimeout:      Duration(15 * time.Second),
+
 		P2CLatencyWindow:   Duration(10 * time.Minute),
 		LatencyDecayWindow: Duration(10 * time.Minute),
 
 		CacheFlushInterval:       Duration(5 * time.Minute),
 		CacheFlushDirtyThreshold: 1000,
 	}
+}
+
+// DefaultIPQualityURL is the built-in ippure-compatible quality source. It
+// reports the caller's egress IP, so lookups run through the nodes themselves.
+// It is a third-party service and can be replaced in the system settings.
+const DefaultIPQualityURL = "https://my.123169.xyz/v1/info"
+
+// DefaultIPQualityFallbackURL is the alternative source tried when the
+// primary one fails for a node.
+const DefaultIPQualityFallbackURL = "https://my.ippure.com/v1/info"
+
+// FillIPQualityDefaults restores the IP quality defaults of a config persisted
+// before those settings existed. It only acts when every numeric setting is
+// zero, which no valid config can be.
+func FillIPQualityDefaults(cfg *RuntimeConfig) {
+	if cfg == nil {
+		return
+	}
+	// nil means the config was persisted before the field existed; an explicit
+	// empty list (user cleared the sources) is preserved.
+	if cfg.IPQualityFallbackURLs == nil {
+		cfg.IPQualityFallbackURLs = append([]string(nil), NewDefaultRuntimeConfig().IPQualityFallbackURLs...)
+	}
+	if cfg.IPQualityTTL != 0 || cfg.IPQualityConcurrency != 0 || cfg.IPQualityQPS != 0 {
+		return
+	}
+	def := NewDefaultRuntimeConfig()
+	cfg.IPQualityEnabled = def.IPQualityEnabled
+	if cfg.IPQualityURL == "" {
+		cfg.IPQualityURL = def.IPQualityURL
+	}
+	if len(cfg.IPQualityFallbackURLs) == 0 {
+		cfg.IPQualityFallbackURLs = append([]string(nil), def.IPQualityFallbackURLs...)
+	}
+	cfg.IPQualityTTL = def.IPQualityTTL
+	cfg.IPQualityFailBackoff = def.IPQualityFailBackoff
+	cfg.IPQualityConcurrency = def.IPQualityConcurrency
+	cfg.IPQualityQPS = def.IPQualityQPS
+	cfg.IPQualityTimeout = def.IPQualityTimeout
 }

@@ -11,6 +11,14 @@ export type RuntimeConfig = {
   max_egress_test_interval: string;
   latency_test_url: string;
   latency_authorities: string[];
+  ip_quality_enabled: boolean;
+  ip_quality_url: string;
+  ip_quality_fallback_urls: string[];
+  ip_quality_ttl: string;
+  ip_quality_fail_backoff: string;
+  ip_quality_concurrency: number;
+  ip_quality_qps: number;
+  ip_quality_timeout: string;
   p2c_latency_window: string;
   latency_decay_window: string;
   cache_flush_interval: string;

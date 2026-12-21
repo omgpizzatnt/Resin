@@ -16,6 +16,14 @@ const DEFAULT_CONFIG: RuntimeConfig = {
   max_egress_test_interval: "",
   latency_test_url: "",
   latency_authorities: [],
+  ip_quality_enabled: true,
+  ip_quality_url: "https://my.123169.xyz/v1/info",
+  ip_quality_fallback_urls: ["https://my.ippure.com/v1/info"],
+  ip_quality_ttl: "",
+  ip_quality_fail_backoff: "",
+  ip_quality_concurrency: 0,
+  ip_quality_qps: 0,
+  ip_quality_timeout: "",
   p2c_latency_window: "",
   latency_decay_window: "",
   cache_flush_interval: "",
@@ -72,7 +80,17 @@ function normalizeRuntimeConfig(raw: Partial<RuntimeConfig> | null | undefined):
     latency_authorities: Array.isArray(raw.latency_authorities)
       ? raw.latency_authorities.filter((item): item is string => typeof item === "string")
       : DEFAULT_CONFIG.latency_authorities,
-    p2c_latency_window: asString(raw.p2c_latency_window, DEFAULT_CONFIG.p2c_latency_window),
+        ip_quality_enabled: Boolean(raw.ip_quality_enabled),
+    ip_quality_url: asString(raw.ip_quality_url, DEFAULT_CONFIG.ip_quality_url),
+    ip_quality_fallback_urls: Array.isArray(raw.ip_quality_fallback_urls)
+      ? (raw.ip_quality_fallback_urls as unknown[]).filter((u): u is string => typeof u === "string")
+      : DEFAULT_CONFIG.ip_quality_fallback_urls,
+    ip_quality_ttl: asString(raw.ip_quality_ttl, DEFAULT_CONFIG.ip_quality_ttl),
+    ip_quality_fail_backoff: asString(raw.ip_quality_fail_backoff, DEFAULT_CONFIG.ip_quality_fail_backoff),
+    ip_quality_concurrency: asNumber(raw.ip_quality_concurrency, DEFAULT_CONFIG.ip_quality_concurrency),
+    ip_quality_qps: asNumber(raw.ip_quality_qps, DEFAULT_CONFIG.ip_quality_qps),
+    ip_quality_timeout: asString(raw.ip_quality_timeout, DEFAULT_CONFIG.ip_quality_timeout),
+p2c_latency_window: asString(raw.p2c_latency_window, DEFAULT_CONFIG.p2c_latency_window),
     latency_decay_window: asString(raw.latency_decay_window, DEFAULT_CONFIG.latency_decay_window),
     cache_flush_interval: asString(raw.cache_flush_interval, DEFAULT_CONFIG.cache_flush_interval),
     cache_flush_dirty_threshold: asNumber(

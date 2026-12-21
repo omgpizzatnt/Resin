@@ -32,6 +32,7 @@ import {
 import {
   allocationPolicies,
   allocationPolicyLabel,
+  describeIPQualityFilter,
   emptyAccountBehaviorLabel,
   emptyAccountBehaviors,
   missActionLabel,
@@ -45,6 +46,7 @@ import {
   toPlatformUpdateInput,
   type PlatformFormValues,
 } from "./formModel";
+import { IPQualityFilterFields } from "./IPQualityFilterFields";
 import { PlatformAccessPanel } from "./PlatformAccessPanel";
 import { PlatformMonitorPanel } from "./PlatformMonitorPanel";
 import type { PlatformLease } from "./types";
@@ -473,6 +475,10 @@ export function PlatformDetailPage() {
                   <span>{t("请求失败熔断")}</span>
                   <strong>{platform.passive_circuit_breaker_disabled ? t("已关闭") : t("已开启")}</strong>
                 </span>
+                <span className="platform-fact">
+                  <span>{t("IP 质量筛选")}</span>
+                  <strong>{describeIPQualityFilter(platform.ip_quality_filter, t)}</strong>
+                </span>
               </div>
             </div>
           </Card>
@@ -668,6 +674,8 @@ export function PlatformDetailPage() {
                       {t("支持反选：以 ! 开头可排除地区（如 !hk）。可与正选混用，最终结果为“先正选再排除”。")}
                     </p>
                   </div>
+
+                  <IPQualityFilterFields form={editForm} idPrefix="detail-edit" />
 
                   <div className="platform-config-actions">
                     <Button type="submit" disabled={updateMutation.isPending}>

@@ -55,24 +55,50 @@ func randomRoute(
 		return h1, nil
 	}
 
-	// Pick 2nd candidate; best-effort to make it distinct.
-	h2, ok2 := pick()
-	if !ok2 {
-		return h1, nil
-	}
-	if h2 == h1 {
-		for i := 0; i < 3; i++ {
-			candidate, ok := pick()
-			if !ok {
-				break
-			}
-			if candidate != h1 {
-				h2 = candidate
-				break
-			}
-		}
+	var h2 node.Hash
+	if plat.IPQualityFilter.Enabled {
+		// A platform filtering on IP quality draws a few candidates and keeps the
+		// two with the best quality, so higher-quality IPs are used first; the
+		// allocation policy only decides between equals.
+		h1, h2 = pickBestQualityPair(pick, plat, pool)
 		if h2 == h1 {
 			return h1, nil
+		}
+	} else {
+		// Pick 2nd candidate; best-effort to make distinct.
+		var ok2 bool
+		h2, ok2 = pick()
+		if !ok2 {
+			return h1, nil
+		}
+		if h2 == h1 {
+			for i := 0; i < 3; i++ {
+				candidate, ok := pick()
+				if !ok {
+					break
+				}
+				if candidate != h1 {
+					h2 = candidate
+					break
+				}
+			}
+			if h2 == h1 {
+				return h1, nil
+			}
+		}
+	}
+
+	// Quality decides between candidates of different rank. The pair drawing
+	// above only widens the candidate pool; the allocation policy still
+	// compares candidates of equal quality.
+	if plat.IPQualityFilter.Enabled {
+		e1, _ := pool.GetEntry(h1)
+		e2, _ := pool.GetEntry(h2)
+		if r1, r2 := plat.IPQualityRank(e1), plat.IPQualityRank(e2); r1 != r2 {
+			if r1 < r2 {
+				return h1, nil
+			}
+			return h2, nil
 		}
 	}
 
@@ -173,4 +199,31 @@ func calculateScore(
 		// (LeaseCount + 1) * Latency
 		return float64(leaseCount+1) * float64(latency)
 	}
+}
+
+// qualitySampleSize is how many candidates a quality-filtered platform draws.
+// With half the pool worse, eight draws miss every better IP under 0.4% of the time.
+const qualitySampleSize = 8
+
+// pickBestQualityPair returns the two distinct candidates with the lowest
+// quality rank out of up to qualitySampleSize draws.
+func pickBestQualityPair(pick func() (node.Hash, bool), plat *platform.Platform, pool PoolAccessor) (node.Hash, node.Hash) {
+	var h1, h2 node.Hash
+	var r1, r2 int
+	for i := 0; i < qualitySampleSize; i++ {
+		h, ok := pick()
+		if !ok {
+			break
+		}
+		entry, _ := pool.GetEntry(h)
+		r := plat.IPQualityRank(entry)
+		switch {
+		case h1 == node.Zero || r < r1:
+			h2, r2 = h1, r1
+			h1, r1 = h, r
+		case h != h1 && (h2 == node.Zero || r < r2):
+			h2, r2 = h, r
+		}
+	}
+	return h1, h2
 }

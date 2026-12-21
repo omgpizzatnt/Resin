@@ -526,6 +526,36 @@ func (p *GlobalNodePool) NotifyNodeDirty(hash node.Hash) {
 	p.notifyAllPlatformsDirty(hash)
 }
 
+// NotifyIPQualityChanged re-evaluates every node that egresses from ip. It is a
+// no-op unless some registered platform filters on IP quality.
+func (p *GlobalNodePool) NotifyIPQualityChanged(ip netip.Addr) {
+	if !ip.IsValid() {
+		return
+	}
+	platforms := p.platformSnapshot()
+	filtered := false
+	for _, plat := range platforms {
+		if plat.IsIPQualityFiltered() {
+			filtered = true
+			break
+		}
+	}
+	if !filtered {
+		return
+	}
+	ip = ip.Unmap()
+	var hashes []node.Hash
+	p.nodes.Range(func(h node.Hash, entry *node.NodeEntry) bool {
+		if entry.GetEgressIP() == ip {
+			hashes = append(hashes, h)
+		}
+		return true
+	})
+	for _, h := range hashes {
+		p.notifyAllPlatformsDirty(h)
+	}
+}
+
 // RangeNodes iterates over all nodes in the pool.
 // The callback receives each node's hash and entry. Return false to stop.
 func (p *GlobalNodePool) RangeNodes(fn func(node.Hash, *node.NodeEntry) bool) {

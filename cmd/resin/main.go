@@ -24,6 +24,7 @@ import (
 	"github.com/Resinat/Resin/internal/platform"
 	"github.com/Resinat/Resin/internal/probe"
 	"github.com/Resinat/Resin/internal/proxy"
+	"github.com/Resinat/Resin/internal/quality"
 	"github.com/Resinat/Resin/internal/requestlog"
 	"github.com/Resinat/Resin/internal/routing"
 	"github.com/Resinat/Resin/internal/state"
@@ -41,6 +42,7 @@ type topologyRuntime struct {
 	leaseCleaner     *routing.LeaseCleaner
 	outboundMgr      *outbound.OutboundManager
 	singboxBuilder   *outbound.SingboxBuilder // for Close on shutdown
+	quality          *quality.Manager
 }
 
 const downloadUserAgent = "clash.meta"
@@ -86,6 +88,7 @@ func loadRuntimeConfig(engine *state.StateEngine) *config.RuntimeConfig {
 		return config.NewDefaultRuntimeConfig()
 	}
 	log.Printf("Loaded persisted runtime config (version %d)", ver)
+	config.FillIPQualityDefaults(runtimeCfg)
 	return runtimeCfg
 }
 
@@ -239,6 +242,69 @@ func newTopologyRuntime(
 	})
 	log.Println("Topology: GlobalNodePool initialized")
 
+	// IP quality is looked up per egress IP, straight from this host rather than
+	// through the node: the IP is already known, and nodes sharing it share a record.
+	qualityMgr := quality.NewManager(quality.Config{
+		Enabled: func() bool { return runtimeConfigSnapshot(runtimeCfg).IPQualityEnabled },
+		URL:     func() string { return runtimeConfigSnapshot(runtimeCfg).IPQualityURL },
+		TTL:     func() time.Duration { return time.Duration(runtimeConfigSnapshot(runtimeCfg).IPQualityTTL) },
+		FailBackoff: func() time.Duration {
+			return time.Duration(runtimeConfigSnapshot(runtimeCfg).IPQualityFailBackoff)
+		},
+		Concurrency: func() int { return runtimeConfigSnapshot(runtimeCfg).IPQualityConcurrency },
+		QPS:         func() float64 { return runtimeConfigSnapshot(runtimeCfg).IPQualityQPS },
+		FallbackURLs: func() []string {
+			return runtimeConfigSnapshot(runtimeCfg).IPQualityFallbackURLs
+		},
+		// The fetch closure applies IPQualityTimeout per request.
+		RangeEgress: func(fn func(ip netip.Addr, hash node.Hash, healthy bool) bool) bool {
+			subLookup := pool.MakeSubLookup()
+			pool.RangeNodes(func(h node.Hash, entry *node.NodeEntry) bool {
+				ip := entry.GetEgressIP()
+				if !ip.IsValid() {
+					return true
+				}
+				// Nodes that fail their own probes (circuit-open) or are
+				// disabled by subscriptions never carry quality lookups.
+				if entry.IsDisabledBySubscriptions(subLookup) {
+					return true
+				}
+				return fn(ip, h, entry.IsHealthy())
+			})
+			return true
+		},
+		OnChanged: pool.NotifyIPQualityChanged,
+		Store:     engine,
+		// The quality endpoint reports the caller's egress IP, so lookups are
+		// performed through the node itself rather than with an IP parameter.
+		Fetch: func(hash node.Hash, url string) ([]byte, error) {
+			ctx, cancel := context.WithTimeout(context.Background(),
+				time.Duration(runtimeConfigSnapshot(runtimeCfg).IPQualityTimeout))
+			defer cancel()
+			entry, ok := pool.GetEntry(hash)
+			if !ok {
+				return nil, fmt.Errorf("quality fetch: node not found")
+			}
+			outboundPtr := entry.Outbound.Load()
+			if outboundPtr == nil {
+				return nil, outbound.ErrOutboundNotReady
+			}
+			result, err := netutil.HTTPGetViaOutbound(ctx, *outboundPtr, url, netutil.OutboundHTTPOptions{
+				RequireStatusOK: true,
+				MaxBodyBytes:    quality.MaxResponseBytes,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return result.Body, nil
+		},
+	})
+	if err := qualityMgr.Load(); err != nil {
+		return nil, fmt.Errorf("load ip quality records: %w", err)
+	}
+	platform.SetDefaultQualityLookup(qualityMgr.Lookup)
+	log.Println("IP quality manager initialized")
+
 	singboxBuilder, err := outbound.NewSingboxBuilderWithConfig(outbound.SingboxBuilderConfig{
 		DNSUpstreams: envCfg.NodeDNSUpstreams,
 	})
@@ -343,6 +409,7 @@ func newTopologyRuntime(
 		ephemeralCleaner: ephemeralCleaner,
 		outboundMgr:      outboundMgr,
 		singboxBuilder:   singboxBuilder,
+		quality:          qualityMgr,
 	}, nil
 }
 

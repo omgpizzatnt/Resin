@@ -12,6 +12,7 @@ import (
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/platform"
+	"github.com/Resinat/Resin/internal/quality"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -48,6 +49,45 @@ func decodeStringSliceJSON(raw string) ([]string, error) {
 		out = []string{}
 	}
 	return out, nil
+}
+
+func encodeIPQualityFilterJSON(f model.IPQualityFilter) (string, error) {
+	data, err := json.Marshal(platform.NormalizeIPQualityFilter(f))
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// scanPlatform reads one platform row, including its JSON-encoded filters.
+func scanPlatform(row interface{ Scan(dest ...any) error }, p *model.Platform) error {
+	var regexFiltersJSON, regionFiltersJSON, ipQualityFilterJSON string
+	var passiveCircuitBreakerDisabled int
+	if err := row.Scan(&p.ID, &p.Name, &p.StickyTTLNs, &regexFiltersJSON,
+		&regionFiltersJSON, &p.ReverseProxyMissAction, &p.ReverseProxyEmptyAccountBehavior,
+		&p.ReverseProxyFixedAccountHeader, &p.AllocationPolicy, &passiveCircuitBreakerDisabled,
+		&ipQualityFilterJSON, &p.UpdatedAtNs); err != nil {
+		return err
+	}
+	p.PassiveCircuitBreakerDisabled = passiveCircuitBreakerDisabled != 0
+	regexFilters, err := decodeStringSliceJSON(regexFiltersJSON)
+	if err != nil {
+		return fmt.Errorf("decode platform %s regex_filters_json: %w", p.ID, err)
+	}
+	regionFilters, err := decodeStringSliceJSON(regionFiltersJSON)
+	if err != nil {
+		return fmt.Errorf("decode platform %s region_filters_json: %w", p.ID, err)
+	}
+	if err := json.Unmarshal([]byte(ipQualityFilterJSON), &p.IPQualityFilter); err != nil {
+		return fmt.Errorf("decode platform %s ip_quality_filter_json: %w", p.ID, err)
+	}
+	if err := platform.ValidateIPQualityFilter(p.IPQualityFilter); err != nil {
+		return fmt.Errorf("decode platform %s %w", p.ID, err)
+	}
+	p.IPQualityFilter = platform.NormalizeIPQualityFilter(p.IPQualityFilter)
+	p.RegexFilters = regexFilters
+	p.RegionFilters = regionFilters
+	return nil
 }
 
 // --- system_config ---
@@ -109,6 +149,10 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 	if err := platform.ValidateRegionFilters(p.RegionFilters); err != nil {
 		return err
 	}
+	if err := platform.ValidateIPQualityFilter(p.IPQualityFilter); err != nil {
+		return fmt.Errorf("ip_quality_filter: %w", err)
+	}
+	p.IPQualityFilter = platform.NormalizeIPQualityFilter(p.IPQualityFilter)
 	missAction := platform.NormalizeReverseProxyMissAction(p.ReverseProxyMissAction)
 	if missAction == "" {
 		return fmt.Errorf("reverse_proxy_miss_action: invalid value %q", p.ReverseProxyMissAction)
@@ -144,6 +188,10 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 	if err != nil {
 		return fmt.Errorf("encode platform %s region_filters: %w", p.ID, err)
 	}
+	ipQualityFilterJSON, err := encodeIPQualityFilterJSON(p.IPQualityFilter)
+	if err != nil {
+		return fmt.Errorf("encode platform %s ip_quality_filter: %w", p.ID, err)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -152,8 +200,8 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 		INSERT INTO platforms (id, name, sticky_ttl_ns, regex_filters_json, region_filters_json,
 		                       reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
 		                       reverse_proxy_fixed_account_header, allocation_policy,
-		                       passive_circuit_breaker_disabled, updated_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                       passive_circuit_breaker_disabled, ip_quality_filter_json, updated_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name                     = excluded.name,
 			sticky_ttl_ns            = excluded.sticky_ttl_ns,
@@ -164,10 +212,11 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 			reverse_proxy_fixed_account_header   = excluded.reverse_proxy_fixed_account_header,
 			allocation_policy        = excluded.allocation_policy,
 			passive_circuit_breaker_disabled = excluded.passive_circuit_breaker_disabled,
+			ip_quality_filter_json   = excluded.ip_quality_filter_json,
 			updated_at_ns            = excluded.updated_at_ns
-	`, p.ID, p.Name, p.StickyTTLNs, regexFiltersJSON, regionFiltersJSON,
+		`, p.ID, p.Name, p.StickyTTLNs, regexFiltersJSON, regionFiltersJSON,
 		p.ReverseProxyMissAction, p.ReverseProxyEmptyAccountBehavior, p.ReverseProxyFixedAccountHeader,
-		p.AllocationPolicy, p.PassiveCircuitBreakerDisabled, p.UpdatedAtNs)
+		p.AllocationPolicy, p.PassiveCircuitBreakerDisabled, ipQualityFilterJSON, p.UpdatedAtNs)
 	if err != nil {
 		if isSQLiteUniqueConstraint(err) {
 			return fmt.Errorf("%w: platform name already exists", ErrConflict)
@@ -221,39 +270,24 @@ func (r *StateRepo) GetPlatformName(id string) (string, error) {
 // GetPlatform returns one platform by ID.
 func (r *StateRepo) GetPlatform(id string) (*model.Platform, error) {
 	row := r.db.QueryRow(`SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json,
-			reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
-			reverse_proxy_fixed_account_header, allocation_policy,
-			passive_circuit_breaker_disabled, updated_at_ns
-			FROM platforms WHERE id = ?`, id)
+		reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
+		reverse_proxy_fixed_account_header, allocation_policy,
+		passive_circuit_breaker_disabled, ip_quality_filter_json, updated_at_ns
+		FROM platforms WHERE id = ?`, id)
 
 	var p model.Platform
-	var regexFiltersJSON, regionFiltersJSON string
-	var passiveCircuitBreakerDisabled int
-	if err := row.Scan(&p.ID, &p.Name, &p.StickyTTLNs, &regexFiltersJSON,
-		&regionFiltersJSON, &p.ReverseProxyMissAction, &p.ReverseProxyEmptyAccountBehavior,
-		&p.ReverseProxyFixedAccountHeader, &p.AllocationPolicy, &passiveCircuitBreakerDisabled, &p.UpdatedAtNs); err != nil {
+	if err := scanPlatform(row, &p); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	p.PassiveCircuitBreakerDisabled = passiveCircuitBreakerDisabled != 0
-	regexFilters, err := decodeStringSliceJSON(regexFiltersJSON)
-	if err != nil {
-		return nil, fmt.Errorf("decode platform %s regex_filters_json: %w", p.ID, err)
-	}
-	regionFilters, err := decodeStringSliceJSON(regionFiltersJSON)
-	if err != nil {
-		return nil, fmt.Errorf("decode platform %s region_filters_json: %w", p.ID, err)
-	}
-	p.RegexFilters = regexFilters
-	p.RegionFilters = regionFilters
 	return &p, nil
 }
 
 // ListPlatforms returns all platforms.
 func (r *StateRepo) ListPlatforms() ([]model.Platform, error) {
-	rows, err := r.db.Query("SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, updated_at_ns FROM platforms")
+	rows, err := r.db.Query("SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, ip_quality_filter_json, updated_at_ns FROM platforms")
 	if err != nil {
 		return nil, err
 	}
@@ -262,24 +296,9 @@ func (r *StateRepo) ListPlatforms() ([]model.Platform, error) {
 	var result []model.Platform
 	for rows.Next() {
 		var p model.Platform
-		var regexFiltersJSON, regionFiltersJSON string
-		var passiveCircuitBreakerDisabled int
-		if err := rows.Scan(&p.ID, &p.Name, &p.StickyTTLNs, &regexFiltersJSON,
-			&regionFiltersJSON, &p.ReverseProxyMissAction, &p.ReverseProxyEmptyAccountBehavior,
-			&p.ReverseProxyFixedAccountHeader, &p.AllocationPolicy, &passiveCircuitBreakerDisabled, &p.UpdatedAtNs); err != nil {
+		if err := scanPlatform(rows, &p); err != nil {
 			return nil, err
 		}
-		p.PassiveCircuitBreakerDisabled = passiveCircuitBreakerDisabled != 0
-		regexFilters, err := decodeStringSliceJSON(regexFiltersJSON)
-		if err != nil {
-			return nil, fmt.Errorf("decode platform %s regex_filters_json: %w", p.ID, err)
-		}
-		regionFilters, err := decodeStringSliceJSON(regionFiltersJSON)
-		if err != nil {
-			return nil, fmt.Errorf("decode platform %s region_filters_json: %w", p.ID, err)
-		}
-		p.RegexFilters = regexFilters
-		p.RegionFilters = regionFilters
 		result = append(result, p)
 	}
 	return result, rows.Err()
@@ -623,4 +642,60 @@ func (r *StateRepo) ListAccountHeaderRules() ([]model.AccountHeaderRule, error) 
 		result = append(result, rule)
 	}
 	return result, rows.Err()
+}
+
+// --- ip_quality ---
+
+// LoadIPQuality reads every persisted IP quality record. Malformed rows are
+// skipped; their IPs are looked up again.
+func (r *StateRepo) LoadIPQuality() ([]quality.Record, error) {
+	rows, err := r.db.Query("SELECT record_json FROM ip_quality")
+	if err != nil {
+		return nil, fmt.Errorf("load ip_quality: %w", err)
+	}
+	defer rows.Close()
+	var out []quality.Record
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, fmt.Errorf("scan ip_quality: %w", err)
+		}
+		var rec quality.Record
+		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// PutIPQuality upserts a batch of IP quality records.
+func (r *StateRepo) PutIPQuality(records []quality.Record) error {
+	if len(records) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("put ip_quality: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT INTO ip_quality (ip, record_json, updated_at_ns) VALUES (?, ?, ?)
+		ON CONFLICT(ip) DO UPDATE SET record_json = excluded.record_json, updated_at_ns = excluded.updated_at_ns`)
+	if err != nil {
+		return fmt.Errorf("put ip_quality: %w", err)
+	}
+	defer stmt.Close()
+	now := time.Now().UnixNano()
+	for i := range records {
+		data, err := json.Marshal(records[i])
+		if err != nil {
+			return fmt.Errorf("put ip_quality: %w", err)
+		}
+		if _, err := stmt.Exec(records[i].IP, string(data), now); err != nil {
+			return fmt.Errorf("put ip_quality: %w", err)
+		}
+	}
+	return tx.Commit()
 }

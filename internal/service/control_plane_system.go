@@ -14,6 +14,7 @@ import (
 	"github.com/Resinat/Resin/internal/netutil"
 	"github.com/Resinat/Resin/internal/probe"
 	"github.com/Resinat/Resin/internal/proxy"
+	"github.com/Resinat/Resin/internal/quality"
 	"github.com/Resinat/Resin/internal/routing"
 	"github.com/Resinat/Resin/internal/state"
 	"github.com/Resinat/Resin/internal/topology"
@@ -57,6 +58,7 @@ type ControlPlaneService struct {
 	Router          *routing.Router
 	GeoIP           *geoip.Service
 	ProbeMgr        *probe.ProbeManager
+	Quality         *quality.Manager
 	MatcherRuntime  *proxy.AccountMatcherRuntime
 	RuntimeCfg      *atomic.Pointer[config.RuntimeConfig]
 	EnvCfg          *config.EnvConfig
@@ -85,6 +87,14 @@ var runtimeConfigAllowedFields = map[string]bool{
 	"max_egress_test_interval":                 true,
 	"latency_test_url":                         true,
 	"latency_authorities":                      true,
+	"ip_quality_enabled":                       true,
+	"ip_quality_url":                           true,
+	"ip_quality_fallback_urls":                 true,
+	"ip_quality_ttl":                           true,
+	"ip_quality_fail_backoff":                  true,
+	"ip_quality_concurrency":                   true,
+	"ip_quality_qps":                           true,
+	"ip_quality_timeout":                       true,
 	"p2c_latency_window":                       true,
 	"latency_decay_window":                     true,
 	"cache_flush_interval":                     true,
@@ -101,6 +111,7 @@ var platformPatchAllowedFields = map[string]bool{
 	"reverse_proxy_fixed_account_header":   true,
 	"allocation_policy":                    true,
 	"passive_circuit_breaker_disabled":     true,
+	"ip_quality_filter":                    true,
 }
 
 var subscriptionPatchAllowedFields = map[string]bool{
@@ -189,9 +200,15 @@ func (s *ControlPlaneService) PatchRuntimeConfig(patchJSON json.RawMessage) (*co
 	}
 
 	// 6. Atomic swap.
+	prev := s.RuntimeCfg.Load()
 	s.RuntimeCfg.Store(newCfg)
 	s.configVersion = newVersion
 
+	// Turning the quality source on or off makes IPs switch between known and
+	// unknown, so platforms filtering on quality must re-evaluate their nodes.
+	if prev != nil && prev.IPQualityEnabled != newCfg.IPQualityEnabled && s.Pool != nil {
+		s.Pool.RebuildAllPlatforms()
+	}
 	return newCfg, nil
 }
 
@@ -231,6 +248,35 @@ func validateRuntimeConfig(cfg *config.RuntimeConfig) *ServiceError {
 	}
 	if time.Duration(cfg.MaxEgressTestInterval) < minProbeInterval {
 		return invalidArg("max_egress_test_interval: must be >= 30s")
+	}
+	if time.Duration(cfg.IPQualityTTL) < 30*time.Second {
+		return invalidArg("ip_quality_ttl: must be >= 30s")
+	}
+	if cfg.IPQualityFailBackoff < 0 {
+		return invalidArg("ip_quality_fail_backoff: must be non-negative")
+	}
+	if cfg.IPQualityConcurrency < 1 {
+		return invalidArg("ip_quality_concurrency: must be >= 1")
+	}
+	if cfg.IPQualityQPS <= 0 {
+		return invalidArg("ip_quality_qps: must be > 0")
+	}
+	if time.Duration(cfg.IPQualityTimeout) < time.Second {
+		return invalidArg("ip_quality_timeout: must be >= 1s")
+	}
+	if cfg.IPQualityEnabled {
+		hasURL := strings.TrimSpace(cfg.IPQualityURL) != ""
+		for i, u := range cfg.IPQualityFallbackURLs {
+			if _, verr := parseHTTPAbsoluteURL(fmt.Sprintf("ip_quality_fallback_urls[%d]", i), strings.TrimSpace(u)); verr != nil {
+				return verr
+			}
+			if strings.TrimSpace(u) != "" {
+				hasURL = true
+			}
+		}
+		if !hasURL {
+			return invalidArg("ip_quality_url: at least one quality source URL is required when enabled")
+		}
 	}
 	if cfg.P2CLatencyWindow < 0 {
 		return invalidArg("p2c_latency_window: must be non-negative")

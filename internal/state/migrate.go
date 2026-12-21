@@ -30,7 +30,9 @@ const (
 	stateVersionPlatformRegexFilterRules         = 9
 	stateVersionSubscriptionChainProxy           = 10
 	stateVersionSubscriptionDefaultRouting       = 11
-	stateLatestVersion                           = stateVersionSubscriptionDefaultRouting
+	stateVersionPlatformIPQualityFilter          = 12
+	stateVersionIPQualityTable                   = 13
+	stateLatestVersion                           = stateVersionIPQualityTable
 	stateLegacyBaselineVersion                   = stateVersionAddFixedAccountHeader
 
 	stateBaseSchemaMigration = stateMigrationsPath + "/000001_state_base.up.sql"

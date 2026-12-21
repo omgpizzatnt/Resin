@@ -5,7 +5,9 @@ import (
 	"regexp"
 	"sync"
 
+	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/node"
+	"github.com/Resinat/Resin/internal/quality"
 )
 
 // DefaultPlatformID is the well-known UUID of the built-in Default platform.
@@ -40,6 +42,10 @@ type Platform struct {
 	ReverseProxyFixedAccountHeaders  []string
 	AllocationPolicy                 AllocationPolicy
 	PassiveCircuitBreakerDisabled    bool
+	IPQualityFilter                  model.IPQualityFilter
+
+	// qualityLookup resolves egress IP quality for the IP quality filter.
+	qualityLookup QualityLookupFunc
 
 	// Routable view & its lock.
 	// viewMu serializes both FullRebuild and NotifyDirty.
@@ -55,13 +61,21 @@ func NewPlatform(id, name string, regexFilters []*regexp.Regexp, regionFilters [
 
 // NewPlatformWithTagFilter creates a Platform with compiled line-oriented tag rules.
 func NewPlatformWithTagFilter(id, name string, regexFilters node.TagFilter, regionFilters []string) *Platform {
-	return &Platform{
+	plat := &Platform{
 		ID:            id,
 		Name:          name,
 		RegexFilters:  regexFilters,
 		RegionFilters: regionFilters,
-		view:          NewRoutableView(),
+		IPQualityFilter: model.IPQualityFilter{
+			IPType:      model.IPQualityAny,
+			Residential: model.IPQualityAny,
+		},
+		view: NewRoutableView(),
 	}
+	if fn := defaultQualityLookup.Load(); fn != nil {
+		plat.qualityLookup = *fn
+	}
+	return plat
 }
 
 // View returns the platform's routable view as a read-only interface.
@@ -149,7 +163,18 @@ func (p *Platform) evaluateNode(
 		}
 	}
 
-	// 5. Has at least one latency record.
+	// 5. IP quality filter (when enabled). An IP without a record is unknown.
+	if p.IPQualityFilter.Enabled {
+		var rec *quality.Record
+		if p.qualityLookup != nil {
+			rec = p.qualityLookup(egressIP)
+		}
+		if !MatchIPQualityFilter(p.IPQualityFilter, rec) {
+			return false
+		}
+	}
+
+	// 6. Has at least one latency record.
 	if !entry.HasLatency() {
 		return false
 	}

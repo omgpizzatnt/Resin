@@ -27,6 +27,14 @@ type RuntimeConfigForm = {
   max_egress_test_interval: string;
   latency_test_url: string;
   latency_authorities_raw: string;
+  ip_quality_enabled: boolean;
+  ip_quality_url: string;
+  ip_quality_fallback_urls_raw: string;
+  ip_quality_ttl: string;
+  ip_quality_fail_backoff: string;
+  ip_quality_concurrency: string;
+  ip_quality_qps: string;
+  ip_quality_timeout: string;
   p2c_latency_window: string;
   latency_decay_window: string;
   cache_flush_interval: string;
@@ -46,6 +54,14 @@ const EDITABLE_FIELDS: Array<keyof RuntimeConfig> = [
   "max_egress_test_interval",
   "latency_test_url",
   "latency_authorities",
+  "ip_quality_enabled",
+  "ip_quality_url",
+  "ip_quality_fallback_urls",
+  "ip_quality_ttl",
+  "ip_quality_fail_backoff",
+  "ip_quality_concurrency",
+  "ip_quality_qps",
+  "ip_quality_timeout",
   "p2c_latency_window",
   "latency_decay_window",
   "cache_flush_interval",
@@ -64,6 +80,14 @@ const FIELD_LABELS: Record<keyof RuntimeConfig, string> = {
   max_authority_latency_test_interval: "权威域名最大测试间隔",
   max_egress_test_interval: "出口 IP 更新检查间隔",
   latency_test_url: "延迟测试目标 URL",
+  ip_quality_enabled: "启用 IP 质量检测",
+  ip_quality_url: "IP 质量检测接口地址",
+  ip_quality_fallback_urls: "IP 质量备用数据源",
+  ip_quality_ttl: "IP 质量结果有效期",
+  ip_quality_fail_backoff: "IP 质量查询失败退避",
+  ip_quality_concurrency: "IP 质量查询并发数",
+  ip_quality_qps: "IP 质量查询每秒上限",
+  ip_quality_timeout: "IP 质量查询超时",
   latency_authorities: "延迟测试权威域名列表",
   p2c_latency_window: "P2C 延迟衰减窗口",
   latency_decay_window: "历史延迟衰减窗口",
@@ -102,6 +126,14 @@ function configToForm(config: RuntimeConfig): RuntimeConfigForm {
     max_egress_test_interval: config.max_egress_test_interval,
     latency_test_url: config.latency_test_url,
     latency_authorities_raw: config.latency_authorities.join("\n"),
+    ip_quality_enabled: config.ip_quality_enabled,
+    ip_quality_url: config.ip_quality_url,
+    ip_quality_fallback_urls_raw: config.ip_quality_fallback_urls.join("\n"),
+    ip_quality_ttl: config.ip_quality_ttl,
+    ip_quality_fail_backoff: config.ip_quality_fail_backoff,
+    ip_quality_concurrency: String(config.ip_quality_concurrency),
+    ip_quality_qps: String(config.ip_quality_qps),
+    ip_quality_timeout: config.ip_quality_timeout,
     p2c_latency_window: config.p2c_latency_window,
     latency_decay_window: config.latency_decay_window,
     cache_flush_interval: config.cache_flush_interval,
@@ -142,6 +174,26 @@ function parseAuthorities(raw: string): string[] {
   return Array.from(new Set(items));
 }
 
+function parsePositiveInt(field: string, raw: string): number {
+  const parsed = parseNonNegativeInt(field, raw);
+  if (parsed < 1) {
+    throw new Error(i18next.t("{{field}} 必须是正整数", { field: requiredFieldLabel(field) }));
+  }
+  return parsed;
+}
+
+function parsePositiveFloat(field: string, raw: string): number {
+  const value = raw.trim();
+  if (!value) {
+    throw new Error(i18next.t("{{field}} 不能为空", { field: requiredFieldLabel(field) }));
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(i18next.t("{{field}} 必须是正数", { field: requiredFieldLabel(field) }));
+  }
+  return parsed;
+}
+
 function parseForm(form: RuntimeConfigForm): RuntimeConfig {
   const latencyURL = form.latency_test_url.trim();
   if (!latencyURL) {
@@ -149,6 +201,22 @@ function parseForm(form: RuntimeConfigForm): RuntimeConfig {
   }
   if (!latencyURL.startsWith("http://") && !latencyURL.startsWith("https://")) {
     throw new Error("延迟测试目标 URL 必须是 http/https 地址");
+  }
+  if (form.ip_quality_enabled) {
+    const qualityURL = form.ip_quality_url.trim();
+    const fallbacks = parseAuthorities(form.ip_quality_fallback_urls_raw);
+    const okURL = (u: string) => u.startsWith("http://") || u.startsWith("https://");
+    if (!qualityURL && fallbacks.length === 0) {
+      throw new Error("启用 IP 质量检测时必须至少填写一个数据源地址");
+    }
+    if (qualityURL && !okURL(qualityURL)) {
+      throw new Error("IP 质量检测接口地址必须是 http/https 地址");
+    }
+    for (const u of fallbacks) {
+      if (!okURL(u)) {
+        throw new Error("IP 质量备用数据源必须是 http/https 地址");
+      }
+    }
   }
 
   return {
@@ -176,6 +244,14 @@ function parseForm(form: RuntimeConfigForm): RuntimeConfig {
     max_egress_test_interval: parseDurationField("出口 IP 更新检查间隔", form.max_egress_test_interval),
     latency_test_url: latencyURL,
     latency_authorities: parseAuthorities(form.latency_authorities_raw),
+    ip_quality_enabled: form.ip_quality_enabled,
+    ip_quality_url: form.ip_quality_url.trim(),
+    ip_quality_fallback_urls: parseAuthorities(form.ip_quality_fallback_urls_raw),
+    ip_quality_ttl: parseDurationField("IP 质量结果有效期", form.ip_quality_ttl),
+    ip_quality_fail_backoff: parseDurationField("IP 质量查询失败退避", form.ip_quality_fail_backoff),
+    ip_quality_concurrency: parsePositiveInt("IP 质量查询并发数", form.ip_quality_concurrency),
+    ip_quality_qps: parsePositiveFloat("IP 质量查询每秒上限", form.ip_quality_qps),
+    ip_quality_timeout: parseDurationField("IP 质量查询超时", form.ip_quality_timeout),
     p2c_latency_window: parseDurationField("P2C 延迟衰减窗口", form.p2c_latency_window),
     latency_decay_window: parseDurationField("历史延迟衰减窗口", form.latency_decay_window),
     cache_flush_interval: parseDurationField("缓存异步刷盘间隔", form.cache_flush_interval),
@@ -670,6 +746,131 @@ export function SystemConfigPage() {
                       placeholder={"gstatic.com\ngoogle.com\ncloudflare.com"}
                       value={form.latency_authorities_raw}
                       onChange={(event) => setFormField("latency_authorities_raw", event.target.value)}
+                    />
+                  </div>
+
+                  <div className="field-group field-span-2">
+                    <div className="subscription-switch-item">
+                      <label className="subscription-switch-label" htmlFor="sys-ip-quality-enabled">
+                        <span>{t("启用 IP 质量检测")}</span>
+                      </label>
+                      <Switch
+                        id="sys-ip-quality-enabled"
+                        checked={form.ip_quality_enabled}
+                        onChange={(event) => setFormField("ip_quality_enabled", event.target.checked)}
+                      />
+                    </div>
+                    <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                      {t("按出口 IP 定期查询纯净度（欺诈评分、广播/原生、住宅/机房），供平台的 IP 质量筛选使用。Resin 通过节点访问该接口，接口返回访问来源 IP 的质量信息（ippure 兼容 JSON）。")}
+                    </p>
+                  </div>
+
+                  <div className="field-group field-span-2">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-ip-quality-url" style={{ margin: 0 }}>
+                        {t("IP 质量检测接口地址")}
+                      </label>
+                      {renderRestoreButton("ip_quality_url")}
+                    </div>
+                    <Input
+                      id="sys-ip-quality-url"
+                      placeholder={t("例如 https://ippure.example.com/v1/info")}
+                      value={form.ip_quality_url}
+                      onChange={(event) => setFormField("ip_quality_url", event.target.value)}
+                    />
+                    <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                      {t("主源查询失败时，自动依次尝试备用数据源。")}
+                    </p>
+                  </div>
+
+                  <div className="field-group field-span-2">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-ip-quality-fallbacks" style={{ margin: 0 }}>
+                        {t("IP 质量备用数据源")}
+                      </label>
+                      {renderRestoreButton("ip_quality_fallback_urls_raw")}
+                    </div>
+                    <Textarea
+                      id="sys-ip-quality-fallbacks"
+                      rows={2}
+                      placeholder={"https://my.ippure.com/v1/info"}
+                      value={form.ip_quality_fallback_urls_raw}
+                      onChange={(event) => setFormField("ip_quality_fallback_urls_raw", event.target.value)}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-ip-quality-ttl" style={{ margin: 0 }}>
+                        {t("IP 质量结果有效期")}
+                      </label>
+                      {renderRestoreButton("ip_quality_ttl")}
+                    </div>
+                    <Input
+                      id="sys-ip-quality-ttl"
+                      value={form.ip_quality_ttl}
+                      onChange={(event) => setFormField("ip_quality_ttl", event.target.value)}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-ip-quality-backoff" style={{ margin: 0 }}>
+                        {t("IP 质量查询失败退避")}
+                      </label>
+                      {renderRestoreButton("ip_quality_fail_backoff")}
+                    </div>
+                    <Input
+                      id="sys-ip-quality-backoff"
+                      value={form.ip_quality_fail_backoff}
+                      onChange={(event) => setFormField("ip_quality_fail_backoff", event.target.value)}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-ip-quality-conc" style={{ margin: 0 }}>
+                        {t("IP 质量查询并发数")}
+                      </label>
+                      {renderRestoreButton("ip_quality_concurrency")}
+                    </div>
+                    <Input
+                      id="sys-ip-quality-conc"
+                      type="number"
+                      min={1}
+                      value={form.ip_quality_concurrency}
+                      onChange={(event) => setFormField("ip_quality_concurrency", event.target.value)}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-ip-quality-qps" style={{ margin: 0 }}>
+                        {t("IP 质量查询每秒上限")}
+                      </label>
+                      {renderRestoreButton("ip_quality_qps")}
+                    </div>
+                    <Input
+                      id="sys-ip-quality-qps"
+                      type="number"
+                      min={0.1}
+                      step={0.1}
+                      value={form.ip_quality_qps}
+                      onChange={(event) => setFormField("ip_quality_qps", event.target.value)}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-ip-quality-timeout" style={{ margin: 0 }}>
+                        {t("IP 质量查询超时")}
+                      </label>
+                      {renderRestoreButton("ip_quality_timeout")}
+                    </div>
+                    <Input
+                      id="sys-ip-quality-timeout"
+                      value={form.ip_quality_timeout}
+                      onChange={(event) => setFormField("ip_quality_timeout", event.target.value)}
                     />
                   </div>
                 </div>

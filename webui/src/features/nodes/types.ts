@@ -23,6 +23,12 @@ export type NodeSummary = {
   last_latency_probe_attempt?: string;
   last_authority_latency_probe_attempt?: string;
   last_egress_update_attempt?: string;
+  fraud_score?: number;
+  is_broadcast?: boolean;
+  is_residential?: boolean;
+  ip_quality_status?: string;
+  ip_quality_checked_at?: string;
+  ip_quality_failure_reason?: string;
   tags: NodeTag[];
 };
 

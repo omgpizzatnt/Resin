@@ -1190,6 +1190,77 @@ a {
   align-self: start;
 }
 
+.dashboard-quality-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dashboard-quality-kpis > div {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.dashboard-quality-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(138, 148, 166, 0.18);
+}
+
+.dashboard-quality-bar i {
+  display: block;
+  height: 100%;
+}
+
+.dashboard-quality-split {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dashboard-quality-split-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.dashboard-quality-splits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dashboard-quality-grades,
+.dashboard-quality-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.dashboard-quality-grades span,
+.dashboard-quality-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dashboard-quality-grades i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dashboard-quality-grades strong {
+  color: var(--text);
+}
+
 .dashboard-main-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

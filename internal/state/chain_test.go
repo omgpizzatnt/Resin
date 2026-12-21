@@ -15,6 +15,8 @@ func TestSubscriptionChainMigrationAndConstraints(t *testing.T) {
 	}
 	// Recreate a real pre-feature version and upgrade its existing row.
 	for _, name := range []string{
+		"000013_ip_quality.down.sql",
+		"000012_platforms_add_ip_quality_filter.down.sql",
 		"000011_subscription_default_routing.down.sql",
 		"000010_subscription_chain_proxy.down.sql",
 	} {

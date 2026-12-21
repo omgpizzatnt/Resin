@@ -23,6 +23,7 @@ import {
   allocationPolicies,
   allocationPolicyLabel,
   emptyAccountBehaviorLabel,
+  describeIPQualityFilter,
   emptyAccountBehaviors,
   missActionLabel,
   missActions,
@@ -34,6 +35,7 @@ import {
   toPlatformCreateInput,
   type PlatformFormValues,
 } from "./formModel";
+import { IPQualityFilterFields } from "./IPQualityFilterFields";
 import type { Platform } from "./types";
 
 const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
@@ -207,6 +209,10 @@ export function PlatformPage() {
                     <span>{t("租约时长")}</span>
                     <strong>{stickyTTL}</strong>
                   </span>
+                  <span className="platform-fact">
+                    <span>{t("IP 质量")}</span>
+                    <strong>{describeIPQualityFilter(platform.ip_quality_filter, t)}</strong>
+                  </span>
                 </div>
                 <div className="platform-tile-foot">
                   <span className="platform-tile-meta">
@@ -372,6 +378,8 @@ export function PlatformPage() {
                   {t("支持反选：以 ! 开头可排除地区（如 !hk）。可与正选混用，最终结果为“先正选再排除”。")}
                 </p>
               </div>
+
+              <IPQualityFilterFields form={createForm} idPrefix="create" />
 
               <div className="detail-actions">
                 <Button type="submit" disabled={createMutation.isPending}>

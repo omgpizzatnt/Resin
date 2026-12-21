@@ -10,12 +10,38 @@ type Platform struct {
 	StickyTTLNs                      int64  `json:"sticky_ttl_ns"`
 	RegexFilters                     []string
 	RegionFilters                    []string
-	ReverseProxyMissAction           string `json:"reverse_proxy_miss_action"`
-	ReverseProxyEmptyAccountBehavior string `json:"reverse_proxy_empty_account_behavior"`
-	ReverseProxyFixedAccountHeader   string `json:"reverse_proxy_fixed_account_header"`
-	AllocationPolicy                 string `json:"allocation_policy"`
-	PassiveCircuitBreakerDisabled    bool   `json:"passive_circuit_breaker_disabled"`
-	UpdatedAtNs                      int64  `json:"updated_at_ns"`
+	ReverseProxyMissAction           string          `json:"reverse_proxy_miss_action"`
+	ReverseProxyEmptyAccountBehavior string          `json:"reverse_proxy_empty_account_behavior"`
+	ReverseProxyFixedAccountHeader   string          `json:"reverse_proxy_fixed_account_header"`
+	AllocationPolicy                 string          `json:"allocation_policy"`
+	PassiveCircuitBreakerDisabled    bool            `json:"passive_circuit_breaker_disabled"`
+	IPQualityFilter                  IPQualityFilter `json:"ip_quality_filter"`
+	UpdatedAtNs                      int64           `json:"updated_at_ns"`
+}
+
+// IP quality dimension values shared by the platform filter and its validation.
+const (
+	// IPQualityAny does not restrict the dimension.
+	IPQualityAny = "ANY"
+	// IPQualityNative matches non-broadcast egress IPs.
+	IPQualityNative = "NATIVE"
+	// IPQualityBroadcast matches broadcast (shared with the ISP subscriber) egress IPs.
+	IPQualityBroadcast = "BROADCAST"
+	// IPQualityResidential matches residential egress IPs.
+	IPQualityResidential = "RESIDENTIAL"
+	// IPQualityDatacenter matches non-residential egress IPs.
+	IPQualityDatacenter = "DATACENTER"
+)
+
+// IPQualityFilter restricts a platform to egress IPs whose quality satisfies
+// every enabled dimension. Dimensions the data source did not report count as
+// unknown, which fails the filter unless AllowUnknown is set.
+type IPQualityFilter struct {
+	Enabled       bool   `json:"enabled"`
+	MaxFraudScore int    `json:"max_fraud_score"` // 0 = unlimited; otherwise the score must be <= this value
+	IPType        string `json:"ip_type"`         // ANY | NATIVE | BROADCAST
+	Residential   string `json:"residential"`     // ANY | RESIDENTIAL | DATACENTER
+	AllowUnknown  bool   `json:"allow_unknown"`
 }
 
 // Subscription represents a node subscription source.

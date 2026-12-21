@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { allocationPolicies, emptyAccountBehaviors, missActions } from "./constants";
+import {
+  allocationPolicies,
+  emptyAccountBehaviors,
+  ipQualityIPTypes,
+  ipQualityResidentials,
+  missActions,
+} from "./constants";
 import { parseHeaderLines, parseLinesToList } from "./formParsers";
 import type { Platform, PlatformCreateInput, PlatformUpdateInput } from "./types";
 
@@ -38,7 +44,26 @@ export const platformFormSchema = z.object({
   reverse_proxy_fixed_account_header: z.string().optional(),
   allocation_policy: z.enum(allocationPolicies),
   passive_circuit_breaker_disabled: z.boolean(),
+  ip_quality_enabled: z.boolean(),
+  ip_quality_max_fraud_score: z.string().optional(),
+  ip_quality_ip_type: z.enum(ipQualityIPTypes),
+  ip_quality_residential: z.enum(ipQualityResidentials),
+  ip_quality_allow_unknown: z.boolean(),
 }).superRefine((value, ctx) => {
+  const maxScore = value.ip_quality_max_fraud_score?.trim() ?? "";
+  if (maxScore !== "" && !/^\d{1,3}$/.test(maxScore)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["ip_quality_max_fraud_score"],
+      message: "欺诈评分上限须为 0-100 的整数",
+    });
+  } else if (maxScore !== "" && Number(maxScore) > 100) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["ip_quality_max_fraud_score"],
+      message: "欺诈评分上限不能超过 100",
+    });
+  }
   if (
     value.reverse_proxy_empty_account_behavior === "FIXED_HEADER" &&
     parseHeaderLines(value.reverse_proxy_fixed_account_header).length === 0
@@ -63,11 +88,17 @@ export const defaultPlatformFormValues: PlatformFormValues = {
   reverse_proxy_fixed_account_header: "Authorization",
   allocation_policy: "BALANCED",
   passive_circuit_breaker_disabled: false,
+  ip_quality_enabled: false,
+  ip_quality_max_fraud_score: "",
+  ip_quality_ip_type: "ANY",
+  ip_quality_residential: "ANY",
+  ip_quality_allow_unknown: false,
 };
 
 export function platformToFormValues(platform: Platform): PlatformFormValues {
   const regexFilters = Array.isArray(platform.regex_filters) ? platform.regex_filters : [];
   const regionFilters = Array.isArray(platform.region_filters) ? platform.region_filters : [];
+  const filter = platform.ip_quality_filter;
 
   return {
     name: platform.name,
@@ -79,6 +110,11 @@ export function platformToFormValues(platform: Platform): PlatformFormValues {
     reverse_proxy_fixed_account_header: platform.reverse_proxy_fixed_account_header,
     allocation_policy: platform.allocation_policy,
     passive_circuit_breaker_disabled: platform.passive_circuit_breaker_disabled,
+    ip_quality_enabled: filter.enabled,
+    ip_quality_max_fraud_score: filter.max_fraud_score > 0 ? String(filter.max_fraud_score) : "",
+    ip_quality_ip_type: filter.ip_type,
+    ip_quality_residential: filter.residential,
+    ip_quality_allow_unknown: filter.allow_unknown,
   };
 }
 
@@ -92,6 +128,13 @@ function toPlatformPayloadBase(values: PlatformFormValues) {
     reverse_proxy_fixed_account_header: parseHeaderLines(values.reverse_proxy_fixed_account_header).join("\n"),
     allocation_policy: values.allocation_policy,
     passive_circuit_breaker_disabled: values.passive_circuit_breaker_disabled,
+    ip_quality_filter: {
+      enabled: values.ip_quality_enabled,
+      max_fraud_score: Number(values.ip_quality_max_fraud_score?.trim() || 0),
+      ip_type: values.ip_quality_ip_type,
+      residential: values.ip_quality_residential,
+      allow_unknown: values.ip_quality_allow_unknown,
+    },
   };
 }
 
