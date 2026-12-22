@@ -25,6 +25,7 @@ type RuntimeConfigForm = {
   max_latency_test_interval: string;
   max_authority_latency_test_interval: string;
   max_egress_test_interval: string;
+  circuit_no_egress_disable_after: string;
   latency_test_url: string;
   latency_authorities_raw: string;
   ip_quality_enabled: boolean;
@@ -52,6 +53,7 @@ const EDITABLE_FIELDS: Array<keyof RuntimeConfig> = [
   "max_latency_test_interval",
   "max_authority_latency_test_interval",
   "max_egress_test_interval",
+  "circuit_no_egress_disable_after",
   "latency_test_url",
   "latency_authorities",
   "ip_quality_enabled",
@@ -79,6 +81,7 @@ const FIELD_LABELS: Record<keyof RuntimeConfig, string> = {
   max_latency_test_interval: "节点延迟最大测试间隔",
   max_authority_latency_test_interval: "权威域名最大测试间隔",
   max_egress_test_interval: "出口 IP 更新检查间隔",
+  circuit_no_egress_disable_after: "熔断且无出口 IP 节点自动禁用延迟",
   latency_test_url: "延迟测试目标 URL",
   ip_quality_enabled: "启用 IP 质量检测",
   ip_quality_url: "IP 质量检测接口地址",
@@ -124,6 +127,7 @@ function configToForm(config: RuntimeConfig): RuntimeConfigForm {
     max_latency_test_interval: config.max_latency_test_interval,
     max_authority_latency_test_interval: config.max_authority_latency_test_interval,
     max_egress_test_interval: config.max_egress_test_interval,
+    circuit_no_egress_disable_after: config.circuit_no_egress_disable_after,
     latency_test_url: config.latency_test_url,
     latency_authorities_raw: config.latency_authorities.join("\n"),
     ip_quality_enabled: config.ip_quality_enabled,
@@ -163,6 +167,11 @@ function parseDurationField(field: string, raw: string): string {
     throw new Error(i18next.t("{{field}} 不能为空", { field: requiredFieldLabel(field) }));
   }
   return value;
+}
+
+// A duration that may be empty: empty means the feature is off.
+function parseOptionalDurationField(raw: string): string {
+  return raw.trim();
 }
 
 function parseAuthorities(raw: string): string[] {
@@ -242,6 +251,7 @@ function parseForm(form: RuntimeConfigForm): RuntimeConfig {
       form.max_authority_latency_test_interval,
     ),
     max_egress_test_interval: parseDurationField("出口 IP 更新检查间隔", form.max_egress_test_interval),
+    circuit_no_egress_disable_after: parseOptionalDurationField(form.circuit_no_egress_disable_after),
     latency_test_url: latencyURL,
     latency_authorities: parseAuthorities(form.latency_authorities_raw),
     ip_quality_enabled: form.ip_quality_enabled,
@@ -703,6 +713,24 @@ export function SystemConfigPage() {
                       value={form.max_egress_test_interval}
                       onChange={(event) => setFormField("max_egress_test_interval", event.target.value)}
                     />
+                  </div>
+
+                  <div className="field-group">
+                    <div style={{ display: "flex", alignItems: "center" }}>
+                      <label className="field-label" htmlFor="sys-circuit-no-egress" style={{ margin: 0 }}>
+                        {t("熔断且无出口 IP 节点自动禁用延迟")}
+                      </label>
+                      {renderRestoreButton("circuit_no_egress_disable_after")}
+                    </div>
+                    <Input
+                      id="sys-circuit-no-egress"
+                      placeholder="0s（0 = 关闭）"
+                      value={form.circuit_no_egress_disable_after}
+                      onChange={(event) => setFormField("circuit_no_egress_disable_after", event.target.value)}
+                    />
+                    <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                      {t("节点熔断超过该时长且仍无已知出口 IP 时自动禁用；0 表示关闭。")}
+                    </p>
                   </div>
 
                   <div className="field-group">

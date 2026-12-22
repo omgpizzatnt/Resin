@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -56,7 +57,13 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		default:
 			status = http.StatusInternalServerError
 		}
-		WriteError(w, status, svcErr.Code, svcErr.Message)
+		message := svcErr.Message
+		// INTERNAL errors carry the underlying cause: surface it so the
+		// client can actually tell why an operation (e.g. a probe) failed.
+		if status == http.StatusInternalServerError && svcErr.Err != nil {
+			message = fmt.Sprintf("%s: %v", message, svcErr.Err)
+		}
+		WriteError(w, status, svcErr.Code, message)
 		return
 	}
 	WriteError(w, http.StatusInternalServerError, "INTERNAL", "internal server error")

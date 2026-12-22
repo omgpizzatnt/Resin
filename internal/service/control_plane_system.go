@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Resinat/Resin/internal/blocklist"
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/geoip"
 	"github.com/Resinat/Resin/internal/netutil"
@@ -59,6 +60,7 @@ type ControlPlaneService struct {
 	GeoIP           *geoip.Service
 	ProbeMgr        *probe.ProbeManager
 	Quality         *quality.Manager
+	Blocklist       *blocklist.Manager
 	MatcherRuntime  *proxy.AccountMatcherRuntime
 	RuntimeCfg      *atomic.Pointer[config.RuntimeConfig]
 	EnvCfg          *config.EnvConfig
@@ -85,6 +87,7 @@ var runtimeConfigAllowedFields = map[string]bool{
 	"max_latency_test_interval":                true,
 	"max_authority_latency_test_interval":      true,
 	"max_egress_test_interval":                 true,
+	"circuit_no_egress_disable_after":          true,
 	"latency_test_url":                         true,
 	"latency_authorities":                      true,
 	"ip_quality_enabled":                       true,
@@ -263,6 +266,9 @@ func validateRuntimeConfig(cfg *config.RuntimeConfig) *ServiceError {
 	}
 	if time.Duration(cfg.IPQualityTimeout) < time.Second {
 		return invalidArg("ip_quality_timeout: must be >= 1s")
+	}
+	if time.Duration(cfg.CircuitNoEgressDisableAfter) < 0 {
+		return invalidArg("circuit_no_egress_disable_after: must be non-negative (0 disables the sweep)")
 	}
 	if cfg.IPQualityEnabled {
 		hasURL := strings.TrimSpace(cfg.IPQualityURL) != ""

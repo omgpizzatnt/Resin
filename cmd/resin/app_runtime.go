@@ -359,6 +359,9 @@ func (a *resinApp) startBackgroundServices() {
 	a.topoRuntime.ephemeralCleaner.Start()
 	log.Println("Ephemeral cleaner started (batch 2)")
 
+	a.topoRuntime.circuitNoEgressCleaner.Start()
+	log.Println("Circuit no-egress cleaner started (batch 2)")
+
 	// --- Step 8 Batch 3: Subscription scheduler (force full refresh on start) ---
 	a.topoRuntime.scheduler.Start()
 	a.topoRuntime.scheduler.ForceRefreshAllAsync()
@@ -384,6 +387,7 @@ func (a *resinApp) buildNetworkServers(engine *state.StateEngine) error {
 		Router:         a.topoRuntime.router,
 		ProbeMgr:       a.topoRuntime.probeMgr,
 		Quality:        a.topoRuntime.quality,
+		Blocklist:      a.topoRuntime.blocklist,
 		GeoIP:          a.geoSvc,
 		MatcherRuntime: a.accountMatcher,
 	}
@@ -567,6 +571,9 @@ func (a *resinApp) shutdown(ctx context.Context) {
 
 	a.topoRuntime.ephemeralCleaner.Stop()
 	log.Println("Ephemeral cleaner stopped")
+
+	a.topoRuntime.circuitNoEgressCleaner.Stop()
+	log.Println("Circuit no-egress cleaner stopped")
 
 	a.topoRuntime.scheduler.Stop()
 	log.Println("Subscription scheduler stopped")

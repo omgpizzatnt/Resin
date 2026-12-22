@@ -9,6 +9,7 @@ export type RuntimeConfig = {
   max_latency_test_interval: string;
   max_authority_latency_test_interval: string;
   max_egress_test_interval: string;
+  circuit_no_egress_disable_after: string;
   latency_test_url: string;
   latency_authorities: string[];
   ip_quality_enabled: boolean;

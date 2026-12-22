@@ -640,6 +640,9 @@ type NodeSummary struct {
 	IPQualityStatus                  string    `json:"ip_quality_status"` // success | partial | failed | unknown
 	IPQualityCheckedAt               string    `json:"ip_quality_checked_at,omitempty"`
 	IPQualityFailureReason           string    `json:"ip_quality_failure_reason,omitempty"`
+	// IPEgressBlocked reports that the egress IP is frozen on the global
+	// blocklist; the node is excluded from every platform view and probe.
+	IPEgressBlocked bool `json:"ip_egress_blocked,omitempty"`
 }
 
 // IsHealthyAndEnabled follows the node-summary health rule used by API/UI
@@ -697,6 +700,9 @@ func (s *ControlPlaneService) nodeEntryToSummary(h node.Hash, entry *node.NodeEn
 			ns.Region = entry.GetRegion(s.GeoIP.Lookup)
 		}
 		s.applyNodeIPQuality(&ns, egressIP)
+		if s.Blocklist != nil && s.Blocklist.Contains(ns.EgressIP) {
+			ns.IPEgressBlocked = true
+		}
 	}
 
 	if leu := entry.LastEgressUpdate.Load(); leu > 0 {

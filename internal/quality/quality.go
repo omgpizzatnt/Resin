@@ -76,6 +76,9 @@ type Config struct {
 	// currently proven working (outbound ready and not circuit-open); IP
 	// quality lookups only run through healthy nodes.
 	RangeEgress func(fn func(ip netip.Addr, hash node.Hash, healthy bool) bool) bool
+	// Skip, when set and true for an IP, freezes it out of quality
+	// lookups (the IP is on the global blocklist).
+	Skip func(ip netip.Addr) bool
 	// OnChanged fires when the data of an IP's record changes.
 	OnChanged func(ip netip.Addr)
 	Store     Store
@@ -297,6 +300,9 @@ func (m *Manager) scan() {
 		return true
 	})
 	for ip, c := range candidates {
+		if m.cfg.Skip != nil && m.cfg.Skip(ip) {
+			continue // frozen on the blocklist: no quality spend
+		}
 		if c.healthy && m.Due(ip) {
 			m.enqueue(qualityItem{ip: ip, hash: c.hash})
 		}

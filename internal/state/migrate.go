@@ -32,7 +32,8 @@ const (
 	stateVersionSubscriptionDefaultRouting       = 11
 	stateVersionPlatformIPQualityFilter          = 12
 	stateVersionIPQualityTable                   = 13
-	stateLatestVersion                           = stateVersionIPQualityTable
+	stateVersionIPBlocklist                      = 14
+	stateLatestVersion                           = stateVersionIPBlocklist
 	stateLegacyBaselineVersion                   = stateVersionAddFixedAccountHeader
 
 	stateBaseSchemaMigration = stateMigrationsPath + "/000001_state_base.up.sql"

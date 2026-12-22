@@ -156,6 +156,10 @@ func NewServerWithAddress(
 		authed.Handle("GET /api/v1/metrics/snapshots/node-latency-distribution", HandleSnapshotNodeLatencyDistribution(metricsManager))
 		authed.Handle("GET /api/v1/metrics/snapshots/ip-quality", HandleSnapshotIPQuality(cp))
 		authed.Handle("POST /api/v1/quality/actions/retry-failed", HandleRetryIPQuality(cp))
+		// IP blocklist (frozen egress IPs).
+		authed.Handle("GET /api/v1/ip-blocklist", HandleListIPBlocklist(cp))
+		authed.Handle("POST /api/v1/ip-blocklist:bulk", HandleBlockIPs(cp))
+		authed.Handle("POST /api/v1/ip-blocklist:unblock", HandleUnblockIPs(cp))
 	}
 
 	limitedAuthed := RequestBodyLimitMiddleware(apiMaxBodyBytes, authed)

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Resinat/Resin/internal/blocklist"
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/platform"
@@ -667,6 +668,83 @@ func (r *StateRepo) LoadIPQuality() ([]quality.Record, error) {
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// --- ip_blocklist ---
+
+// LoadIPBlocklist reads every blocked egress IP.
+func (r *StateRepo) LoadIPBlocklist() ([]blocklist.Entry, error) {
+	rows, err := r.db.Query("SELECT ip, source, blocked_at_ns FROM ip_blocklist")
+	if err != nil {
+		return nil, fmt.Errorf("load ip_blocklist: %w", err)
+	}
+	defer rows.Close()
+	var out []blocklist.Entry
+	for rows.Next() {
+		var row blocklist.Entry
+		if err := rows.Scan(&row.IP, &row.Source, &row.BlockedAtNs); err != nil {
+			return nil, fmt.Errorf("scan ip_blocklist: %w", err)
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// PutIPBlocklist upserts blocked IPs; pre-existing rows keep their original
+// source and timestamp.
+func (r *StateRepo) PutIPBlocklist(entries []blocklist.Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("put ip_blocklist: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT INTO ip_blocklist (ip, source, blocked_at_ns) VALUES (?, ?, ?)
+		ON CONFLICT(ip) DO NOTHING`)
+	if err != nil {
+		return fmt.Errorf("put ip_blocklist: %w", err)
+	}
+	defer stmt.Close()
+	for i := range entries {
+		if _, err := stmt.Exec(entries[i].IP, entries[i].Source, entries[i].BlockedAtNs); err != nil {
+			return fmt.Errorf("put ip_blocklist: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteIPBlocklist removes blocked IPs and reports how many were removed.
+func (r *StateRepo) DeleteIPBlocklist(ips []string) (int, error) {
+	if len(ips) == 0 {
+		return 0, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("delete ip_blocklist: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare("DELETE FROM ip_blocklist WHERE ip = ?")
+	if err != nil {
+		return 0, fmt.Errorf("delete ip_blocklist: %w", err)
+	}
+	defer stmt.Close()
+	removed := 0
+	for _, ip := range ips {
+		res, err := stmt.Exec(ip)
+		if err != nil {
+			return 0, fmt.Errorf("delete ip_blocklist: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			removed += int(n)
+		}
+	}
+	return removed, tx.Commit()
 }
 
 // PutIPQuality upserts a batch of IP quality records.

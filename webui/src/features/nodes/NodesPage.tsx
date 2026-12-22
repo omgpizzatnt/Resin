@@ -35,6 +35,13 @@ type NodeFilterDraft = {
   region: string;
   egress_ip: string;
   status: NodeStatusFilter;
+  // IP quality multi-dimension filters.
+  ip_quality_checked: string; // "" | "true" | "false"
+  ip_quality_max_fraud_score: string; // "" | number as string
+  ip_quality_ip_type: string; // "" | ANY | NATIVE | BROADCAST
+  ip_quality_residential: string; // "" | ANY | RESIDENTIAL | DATACENTER
+  // Frozen egress IP filter.
+  ip_blocked: string; // "" | "true"
 };
 
 const defaultFilterDraft: NodeFilterDraft = {
@@ -44,6 +51,11 @@ const defaultFilterDraft: NodeFilterDraft = {
   region: "",
   egress_ip: "",
   status: "all",
+  ip_quality_checked: "",
+  ip_quality_max_fraud_score: "",
+  ip_quality_ip_type: "",
+  ip_quality_residential: "",
+  ip_blocked: "",
 };
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100, 200, 500, 1000, 2000, 5000] as const;
@@ -134,6 +146,11 @@ function draftFromQuery(search: string): NodeFilterDraft {
     region: trimQueryValue(params, "region").toUpperCase(),
     egress_ip: trimQueryValue(params, "egress_ip"),
     status: statusFromQuery(params),
+    ip_quality_checked: trimQueryValue(params, "ip_quality_checked"),
+    ip_quality_max_fraud_score: trimQueryValue(params, "ip_quality_max_fraud_score"),
+    ip_quality_ip_type: trimQueryValue(params, "ip_quality_ip_type").toUpperCase(),
+    ip_quality_residential: trimQueryValue(params, "ip_quality_residential").toUpperCase(),
+    ip_blocked: trimQueryValue(params, "ip_blocked"),
   };
 }
 
@@ -167,7 +184,7 @@ function draftToActiveFilters(draft: NodeFilterDraft): NodeListFilters {
       break;
   }
 
-  return {
+  const active: NodeListFilters = {
     platform_id: draft.platform_id,
     subscription_id: draft.subscription_id,
     tag_keyword: draft.tag_keyword,
@@ -177,6 +194,30 @@ function draftToActiveFilters(draft: NodeFilterDraft): NodeListFilters {
     circuit_open,
     has_outbound,
   };
+
+  // IP quality multi-dimension filters (only forward set values).
+  const parseTri = (v: string): boolean | undefined =>
+    v === "true" ? true : v === "false" ? false : undefined;
+  const checked = parseTri(draft.ip_quality_checked);
+  if (checked !== undefined) {
+    active.ip_quality_checked = checked;
+  }
+  const maxScore = Number(draft.ip_quality_max_fraud_score);
+  if (draft.ip_quality_max_fraud_score !== "" && Number.isFinite(maxScore) && maxScore >= 0 && maxScore <= 100) {
+    active.ip_quality_max_fraud_score = maxScore;
+  }
+  if (draft.ip_quality_ip_type !== "" && draft.ip_quality_ip_type !== "ANY") {
+    active.ip_quality_ip_type = draft.ip_quality_ip_type as "NATIVE" | "BROADCAST";
+  }
+  if (draft.ip_quality_residential !== "" && draft.ip_quality_residential !== "ANY") {
+    active.ip_quality_residential = draft.ip_quality_residential as "RESIDENTIAL" | "DATACENTER";
+  }
+  const blocked = parseTri(draft.ip_blocked);
+  if (blocked !== undefined) {
+    active.ip_blocked = blocked;
+  }
+
+  return active;
 }
 
 function firstTag(node: { display_tag?: string; tags: { tag: string }[] }): string {
@@ -567,10 +608,20 @@ export function NodesPage() {
     col.accessor("egress_ip", {
       header: t("出口 IP"),
       cell: (info) => {
-        const val = info.getValue() || "-";
+        const node = info.row.original;
+        const val = node.egress_ip || "-";
+        const blocked = node.ip_egress_blocked;
         return (
-          <div style={{ maxWidth: "100px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={val}>
+          <div
+            style={{ maxWidth: "110px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: blocked ? "var(--text-muted)" : undefined }}
+            title={blocked ? `${val}（已冻结）` : val}
+          >
             {val}
+            {blocked ? (
+              <span style={{ color: "#e23b3b", fontWeight: 600, marginLeft: "4px" }} title={t("该出口 IP 已被冻结，不参与探测与路由")}>
+                已冻结
+              </span>
+            ) : null}
           </div>
         );
       },
@@ -846,6 +897,83 @@ export function NodesPage() {
                 <option value="circuit_open">{t("熔断 / 待测")}</option>
                 <option value="error">{t("错误")}</option>
                 <option value="disabled">{t("禁用")}</option>
+              </Select>
+            </div>
+
+            <div style={NODE_FILTER_ITEM_STYLE}>
+              <label htmlFor="node-ip-quality-checked" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                {t("IP 质量检测")}
+              </label>
+              <Select
+                id="node-ip-quality-checked"
+                value={draftFilters.ip_quality_checked}
+                onChange={(event) => handleFilterChange("ip_quality_checked", event.target.value)}
+                style={NODE_FILTER_CONTROL_STYLE}
+              >
+                <option value="">{t("全部")}</option>
+                <option value="true">{t("已检测")}</option>
+                <option value="false">{t("未检测")}</option>
+              </Select>
+            </div>
+
+            <div style={NODE_FILTER_ITEM_STYLE}>
+              <label htmlFor="node-ip-quality-max-fraud" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                {t("欺诈评分 ≤")}
+              </label>
+              <Input
+                id="node-ip-quality-max-fraud"
+                value={draftFilters.ip_quality_max_fraud_score}
+                onChange={(event) => handleFilterChange("ip_quality_max_fraud_score", event.target.value)}
+                placeholder="0-100"
+                inputMode="numeric"
+                style={NODE_FILTER_CONTROL_STYLE}
+              />
+            </div>
+
+            <div style={NODE_FILTER_ITEM_STYLE}>
+              <label htmlFor="node-ip-quality-type" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                {t("IP 类型")}
+              </label>
+              <Select
+                id="node-ip-quality-type"
+                value={draftFilters.ip_quality_ip_type}
+                onChange={(event) => handleFilterChange("ip_quality_ip_type", event.target.value)}
+                style={NODE_FILTER_CONTROL_STYLE}
+              >
+                <option value="">{t("全部")}</option>
+                <option value="NATIVE">{t("原生 IP")}</option>
+                <option value="BROADCAST">{t("广播 IP")}</option>
+              </Select>
+            </div>
+
+            <div style={NODE_FILTER_ITEM_STYLE}>
+              <label htmlFor="node-ip-quality-residential" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                {t("住宅属性")}
+              </label>
+              <Select
+                id="node-ip-quality-residential"
+                value={draftFilters.ip_quality_residential}
+                onChange={(event) => handleFilterChange("ip_quality_residential", event.target.value)}
+                style={NODE_FILTER_CONTROL_STYLE}
+              >
+                <option value="">{t("全部")}</option>
+                <option value="RESIDENTIAL">{t("住宅 IP")}</option>
+                <option value="DATACENTER">{t("机房 IP")}</option>
+              </Select>
+            </div>
+
+            <div style={NODE_FILTER_ITEM_STYLE}>
+              <label htmlFor="node-ip-blocked" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                {t("冻结状态")}
+              </label>
+              <Select
+                id="node-ip-blocked"
+                value={draftFilters.ip_blocked}
+                onChange={(event) => handleFilterChange("ip_blocked", event.target.value)}
+                style={NODE_FILTER_CONTROL_STYLE}
+              >
+                <option value="">{t("全部")}</option>
+                <option value="true">{t("已冻结")}</option>
               </Select>
             </div>
 

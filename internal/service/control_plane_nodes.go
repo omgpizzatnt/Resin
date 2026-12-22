@@ -4,8 +4,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/node"
+	"github.com/Resinat/Resin/internal/platform"
 	"github.com/Resinat/Resin/internal/probe"
+	"github.com/Resinat/Resin/internal/quality"
 	"github.com/Resinat/Resin/internal/subscription"
 )
 
@@ -24,6 +27,15 @@ type NodeFilters struct {
 	EgressIP       *string
 	ProbedSince    *time.Time
 	TagKeyword     *string
+	// IPQualityFilter gates on the egress IP quality record when non-nil:
+	// fraud score ceiling plus the native/broadcast and residential
+	// dimensions.
+	IPQualityFilter *model.IPQualityFilter
+	// IPQualityChecked keeps only nodes whose egress IP has a quality
+	// record with at least one dimension.
+	IPQualityChecked *bool
+	// IPBlocked filters on the frozen-egress-IP blocklist membership.
+	IPBlocked *bool
 }
 
 // ListNodes returns nodes from the pool with optional filters.
@@ -199,6 +211,38 @@ func (s *ControlPlaneService) nodeEntryMatchesFilters(
 	if filters.ProbedSince != nil {
 		lastUpdate := entry.LastLatencyProbeAttempt.Load()
 		if lastUpdate < filters.ProbedSince.UnixNano() {
+			return false
+		}
+	}
+	// IP quality filters. The lookup happens once, shared by the checked
+	// gate and the multi-dimension filter. Without a record (unknown
+	// egress or never checked) rec stays nil: a checked gate fails and
+	// dimension restrictions fail unless AllowUnknown is set.
+	if filters.IPQualityFilter != nil || filters.IPQualityChecked != nil {
+		var rec *quality.Record
+		if egressIP := entry.GetEgressIP(); egressIP.IsValid() && s.Quality != nil {
+			rec = s.Quality.Lookup(egressIP)
+		}
+		if filters.IPQualityChecked != nil {
+			checked := rec != nil && rec.HasData()
+			if checked != *filters.IPQualityChecked {
+				return false
+			}
+		}
+		if filters.IPQualityFilter != nil {
+			f := platform.NormalizeIPQualityFilter(*filters.IPQualityFilter)
+			if !platform.MatchIPQualityFilter(f, rec) {
+				return false
+			}
+		}
+	}
+	// Frozen egress IP filter (global blocklist).
+	if filters.IPBlocked != nil {
+		blocked := false
+		if egressIP := entry.GetEgressIP(); egressIP.IsValid() && s.Blocklist != nil {
+			blocked = s.Blocklist.Contains(egressIP.String())
+		}
+		if blocked != *filters.IPBlocked {
 			return false
 		}
 	}

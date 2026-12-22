@@ -483,7 +483,27 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 		return nil, internal("persist subscription", err)
 	}
 	if enabledChanged && newEnabled && s.Pool != nil {
+		// Re-enabling is a deliberate operator signal to put the subscription
+		// back into service: clear the auto-disable marks the
+		// circuit-no-egress sweep left behind so its nodes re-enter the pool
+		// instead of inheriting the eviction state on the next refresh.
 		sub.ManagedNodes().RangeNodes(func(hash node.Hash, managed subscription.ManagedNode) bool {
+			if managed.Evicted {
+				// Clear the automatic disable marks left by the
+				// circuit-no-egress sweep so the nodes re-enter the pool
+				// and get re-probed, instead of inheriting their evicted
+				// state on the next refresh.
+				managed.Evicted = false
+				sub.ManagedNodes().StoreNode(hash, managed)
+				if s.Engine != nil {
+					s.Engine.MarkSubscriptionNode(sub.ID, hash.Hex())
+				}
+				if entry, ok := s.Pool.GetEntry(hash); ok {
+					s.Pool.AddNodeFromSub(hash, entry.RawOptions, sub.ID)
+				}
+				effects.reenabled = append(effects.reenabled, hash)
+				return true
+			}
 			if !managed.Evicted && s.Pool.IsNodeDisabled(hash) {
 				effects.reenabled = append(effects.reenabled, hash)
 			}

@@ -88,6 +88,26 @@ export async function listNodes(filters: NodeListQuery): Promise<PageResponse<No
     query.set("enabled", String(filters.enabled));
   }
 
+  // IP quality multi-dimension filters.
+  if (filters.ip_quality_checked !== undefined) {
+    query.set("ip_quality_checked", String(filters.ip_quality_checked));
+  }
+  if (filters.ip_quality_max_fraud_score !== undefined) {
+    query.set("ip_quality_max_fraud_score", String(filters.ip_quality_max_fraud_score));
+  }
+  if (filters.ip_quality_ip_type !== undefined) {
+    query.set("ip_quality_ip_type", filters.ip_quality_ip_type);
+  }
+  if (filters.ip_quality_residential !== undefined) {
+    query.set("ip_quality_residential", filters.ip_quality_residential);
+  }
+  if (filters.ip_quality_allow_unknown !== undefined) {
+    query.set("ip_quality_allow_unknown", String(filters.ip_quality_allow_unknown));
+  }
+  if (filters.ip_blocked !== undefined) {
+    query.set("ip_blocked", String(filters.ip_blocked));
+  }
+
   const data = await apiRequest<PageResponse<ApiNodeSummary>>(`${basePath}?${query.toString()}`);
   return {
     ...data,

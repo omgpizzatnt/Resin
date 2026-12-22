@@ -24,6 +24,12 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return fmt.Errorf("Duration must be a string: %w", err)
 	}
+	if s == "" {
+		// An empty string is accepted as zero: some settings (e.g.
+		// circuit_no_egress_disable_after) use zero to switch off a sweep.
+		*d = 0
+		return nil
+	}
 	parsed, err := time.ParseDuration(s)
 	if err != nil {
 		return fmt.Errorf("invalid duration %q: %w", s, err)

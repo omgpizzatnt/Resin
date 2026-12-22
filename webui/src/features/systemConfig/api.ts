@@ -14,6 +14,7 @@ const DEFAULT_CONFIG: RuntimeConfig = {
   max_latency_test_interval: "",
   max_authority_latency_test_interval: "",
   max_egress_test_interval: "",
+  circuit_no_egress_disable_after: "",
   latency_test_url: "",
   latency_authorities: [],
   ip_quality_enabled: true,
@@ -76,6 +77,7 @@ function normalizeRuntimeConfig(raw: Partial<RuntimeConfig> | null | undefined):
       DEFAULT_CONFIG.max_authority_latency_test_interval,
     ),
     max_egress_test_interval: asString(raw.max_egress_test_interval, DEFAULT_CONFIG.max_egress_test_interval),
+    circuit_no_egress_disable_after: asString(raw.circuit_no_egress_disable_after, DEFAULT_CONFIG.circuit_no_egress_disable_after),
     latency_test_url: asString(raw.latency_test_url, DEFAULT_CONFIG.latency_test_url),
     latency_authorities: Array.isArray(raw.latency_authorities)
       ? raw.latency_authorities.filter((item): item is string => typeof item === "string")

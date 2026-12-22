@@ -556,6 +556,26 @@ func (p *GlobalNodePool) NotifyIPQualityChanged(ip netip.Addr) {
 	}
 }
 
+// NotifyIPBlocklistChanged re-evaluates every node that egresses from a
+// changed IP (blocked or unblocked). Unlike the quality change, the blocklist
+// gate is global, so it never short-circuits on platform filters.
+func (p *GlobalNodePool) NotifyIPBlocklistChanged(ip netip.Addr) {
+	if !ip.IsValid() {
+		return
+	}
+	ip = ip.Unmap()
+	var hashes []node.Hash
+	p.nodes.Range(func(h node.Hash, entry *node.NodeEntry) bool {
+		if entry.GetEgressIP() == ip {
+			hashes = append(hashes, h)
+		}
+		return true
+	})
+	for _, h := range hashes {
+		p.notifyAllPlatformsDirty(h)
+	}
+}
+
 // RangeNodes iterates over all nodes in the pool.
 // The callback receives each node's hash and entry. Return false to stop.
 func (p *GlobalNodePool) RangeNodes(fn func(node.Hash, *node.NodeEntry) bool) {

@@ -29,6 +29,7 @@ export type NodeSummary = {
   ip_quality_status?: string;
   ip_quality_checked_at?: string;
   ip_quality_failure_reason?: string;
+  ip_egress_blocked?: boolean;
   tags: NodeTag[];
 };
 
@@ -54,6 +55,14 @@ export type NodeListFilters = {
   enabled?: boolean;
   circuit_open?: boolean;
   has_outbound?: boolean;
+  // IP quality multi-dimension filters (any set restricts the list).
+  ip_quality_checked?: boolean;
+  ip_quality_max_fraud_score?: number;
+  ip_quality_ip_type?: "ANY" | "NATIVE" | "BROADCAST";
+  ip_quality_residential?: "ANY" | "RESIDENTIAL" | "DATACENTER";
+  ip_quality_allow_unknown?: boolean;
+  // Frozen egress IP filter (global blocklist membership).
+  ip_blocked?: boolean;
 };
 
 export type NodeListQuery = NodeListFilters & {

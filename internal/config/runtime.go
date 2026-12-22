@@ -18,6 +18,10 @@ type RuntimeConfig struct {
 	MaxLatencyTestInterval          Duration `json:"max_latency_test_interval"`
 	MaxAuthorityLatencyTestInterval Duration `json:"max_authority_latency_test_interval"`
 	MaxEgressTestInterval           Duration `json:"max_egress_test_interval"`
+	// CircuitNoEgressDisableAfter disables nodes that have stayed
+	// circuit-open for at least this long without a known egress IP.
+	// Zero disables the auto-disable sweep.
+	CircuitNoEgressDisableAfter Duration `json:"circuit_no_egress_disable_after"`
 
 	// Probe
 	LatencyTestURL     string   `json:"latency_test_url"`
@@ -59,6 +63,7 @@ func NewDefaultRuntimeConfig() *RuntimeConfig {
 		MaxLatencyTestInterval:          Duration(1 * time.Hour),
 		MaxAuthorityLatencyTestInterval: Duration(3 * time.Hour),
 		MaxEgressTestInterval:           Duration(24 * time.Hour),
+		CircuitNoEgressDisableAfter:     Duration(30 * time.Minute),
 
 		LatencyTestURL:     "https://www.gstatic.com/generate_204",
 		LatencyAuthorities: []string{"gstatic.com", "google.com", "cloudflare.com", "github.com"},

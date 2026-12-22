@@ -47,6 +47,10 @@ type Platform struct {
 	// qualityLookup resolves egress IP quality for the IP quality filter.
 	qualityLookup QualityLookupFunc
 
+	// blocklist reports whether the egress IP is frozen on the global
+	// blocklist; such nodes are excluded from the routable view.
+	blocklist BlocklistFunc
+
 	// Routable view & its lock.
 	// viewMu serializes both FullRebuild and NotifyDirty.
 	view   *RoutableView
@@ -74,6 +78,9 @@ func NewPlatformWithTagFilter(id, name string, regexFilters node.TagFilter, regi
 	}
 	if fn := defaultQualityLookup.Load(); fn != nil {
 		plat.qualityLookup = *fn
+	}
+	if fn := defaultBlocklist.Load(); fn != nil {
+		plat.blocklist = *fn
 	}
 	return plat
 }
@@ -155,7 +162,12 @@ func (p *Platform) evaluateNode(
 		return false
 	}
 
-	// 4. Region filter (when configured).
+	// 4. Global blocklist: frozen egress IPs are never routable.
+	if p.blocklist != nil && p.blocklist(egressIP) {
+		return false
+	}
+
+	// 5. Region filter (when configured).
 	if len(p.RegionFilters) > 0 {
 		region := entry.GetRegion(geoLookup)
 		if !MatchRegionFilter(region, p.RegionFilters) {
@@ -163,7 +175,7 @@ func (p *Platform) evaluateNode(
 		}
 	}
 
-	// 5. IP quality filter (when enabled). An IP without a record is unknown.
+	// 6. IP quality filter (when enabled). An IP without a record is unknown.
 	if p.IPQualityFilter.Enabled {
 		var rec *quality.Record
 		if p.qualityLookup != nil {
@@ -174,7 +186,7 @@ func (p *Platform) evaluateNode(
 		}
 	}
 
-	// 6. Has at least one latency record.
+	// 7. Has at least one latency record.
 	if !entry.HasLatency() {
 		return false
 	}

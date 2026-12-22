@@ -52,6 +52,12 @@ type ProbeConfig struct {
 	// both high and normal queues are non-empty.
 	// Nil defaults to 10% chance.
 	ChooseNormalWhenBoth func() bool
+
+	// SkipProbe, when set, reports that a node must not be probed at all
+	// (its egress IP is frozen on the blocklist). It is checked by the
+	// periodic scans, chain recovery, queued task execution and the
+	// synchronous probe APIs; blocked nodes cost no probe worker time.
+	SkipProbe func(hash node.Hash, entry *node.NodeEntry) bool
 }
 
 // ProbeManager schedules and executes active probes against nodes in the pool.
@@ -73,6 +79,13 @@ type ProbeManager struct {
 	latencyTestURL                  func() string
 	latencyAuthorities              func() []string
 	onProbeEvent                    func(kind string)
+	skipProbe                       func(node.Hash, *node.NodeEntry) bool
+}
+
+// shouldSkipProbe reports whether the node must be excluded from probing
+// (its egress IP is frozen on the blocklist).
+func (m *ProbeManager) shouldSkipProbe(hash node.Hash, entry *node.NodeEntry) bool {
+	return m.skipProbe != nil && m.skipProbe(hash, entry)
 }
 
 const (
@@ -81,6 +94,10 @@ const (
 	defaultLatencyTestURL = "https://www.gstatic.com/generate_204"
 	defaultQueueCap       = 1024
 )
+
+// ErrProbeBlocked reports that the node's egress IP is frozen on the
+// blocklist and probing it is refused.
+var ErrProbeBlocked = errors.New("egress IP is blocked: probing refused")
 
 type probePriority uint8
 
@@ -276,6 +293,7 @@ func NewProbeManager(cfg ProbeConfig) *ProbeManager {
 		latencyTestURL:                  cfg.LatencyTestURL,
 		latencyAuthorities:              cfg.LatencyAuthorities,
 		onProbeEvent:                    cfg.OnProbeEvent,
+		skipProbe:                       cfg.SkipProbe,
 	}
 }
 
@@ -325,12 +343,18 @@ func (m *ProbeManager) Stop() {
 // TriggerImmediateEgressProbe enqueues an async egress probe for a node.
 // Caller returns immediately.
 func (m *ProbeManager) TriggerImmediateEgressProbe(hash node.Hash) {
+	if entry, ok := m.pool.GetEntry(hash); ok && m.shouldSkipProbe(hash, entry) {
+		return // frozen egress IP: no probe spend
+	}
 	m.enqueueProbe(hash, probeTaskKindEgress, probePriorityNormal)
 }
 
 // TriggerImmediateLatencyProbe enqueues an async latency probe for a node.
 // Caller returns immediately.
 func (m *ProbeManager) TriggerImmediateLatencyProbe(hash node.Hash) {
+	if entry, ok := m.pool.GetEntry(hash); ok && m.shouldSkipProbe(hash, entry) {
+		return // frozen egress IP: no probe spend
+	}
 	m.enqueueProbe(hash, probeTaskKindLatency, probePriorityNormal)
 }
 
@@ -338,6 +362,9 @@ func (m *ProbeManager) TriggerImmediateLatencyProbe(hash node.Hash) {
 // from empty to available. Work is deduplicated by the bounded probe queue.
 func (m *ProbeManager) TriggerChainRecovery() {
 	m.pool.RangeNodes(func(hash node.Hash, entry *node.NodeEntry) bool {
+		if m.shouldSkipProbe(hash, entry) {
+			return true
+		}
 		if entry.RoutingRole() == node.RoleChain && (entry.IsCircuitOpen() || !entry.HasOutbound()) {
 			// A saturated queue must not postpone recovery until the long probe
 			// interval. Keep rejected work eligible for the next periodic scan.
@@ -375,6 +402,9 @@ func (m *ProbeManager) ProbeEgressSync(hash node.Hash) (*EgressProbeResult, erro
 	if !ok {
 		return nil, fmt.Errorf("node not found")
 	}
+	if m.shouldSkipProbe(hash, entry) {
+		return nil, ErrProbeBlocked
+	}
 	if m.ensureOutbound != nil {
 		m.ensureOutbound(hash)
 	}
@@ -389,10 +419,11 @@ func (m *ProbeManager) ProbeEgressSync(hash node.Hash) (*EgressProbeResult, erro
 
 	ip, stage, err := m.performEgressProbe(hash)
 	if err != nil {
+		// Callers prefix the failure; keep the cause chain intact.
 		if stage == egressProbeParseError {
 			return nil, fmt.Errorf("parse egress IP: %w", err)
 		}
-		return nil, fmt.Errorf("egress probe failed: %w", err)
+		return nil, err
 	}
 
 	// Read back EWMA for cloudflare.com from the latency table.
@@ -429,6 +460,9 @@ func (m *ProbeManager) ProbeLatencySync(hash node.Hash) (*LatencyProbeResult, er
 	if !ok {
 		return nil, fmt.Errorf("node not found")
 	}
+	if m.shouldSkipProbe(hash, entry) {
+		return nil, ErrProbeBlocked
+	}
 	if m.ensureOutbound != nil {
 		m.ensureOutbound(hash)
 	}
@@ -445,7 +479,8 @@ func (m *ProbeManager) ProbeLatencySync(hash node.Hash) (*LatencyProbeResult, er
 	}
 
 	if err := m.performLatencyProbe(hash, testURL); err != nil {
-		return nil, fmt.Errorf("latency probe failed: %w", err)
+		// Callers prefix the failure; keep the cause chain intact.
+		return nil, err
 	}
 
 	// Read back EWMA.
@@ -481,6 +516,10 @@ func (m *ProbeManager) scanEgress() {
 
 		if entry.IsDisabledBySubscriptions(subLookup) {
 			return true // disabled node -> skip periodic probe
+		}
+
+		if m.shouldSkipProbe(h, entry) {
+			return true // frozen egress IP -> no egress probes
 		}
 
 		if entry.Outbound.Load() == nil && m.ensureOutbound == nil {
@@ -531,6 +570,10 @@ func (m *ProbeManager) scanLatency() {
 			return true // disabled node -> skip periodic probe
 		}
 
+		if m.shouldSkipProbe(h, entry) {
+			return true // frozen egress IP -> no latency probes
+		}
+
 		if entry.Outbound.Load() == nil && m.ensureOutbound == nil {
 			return true // skip nil outbound
 		}
@@ -566,6 +609,9 @@ func (m *ProbeManager) executeTask(task probeTask) {
 	entry, ok := m.pool.GetEntry(task.key.hash)
 	if !ok {
 		return
+	}
+	if m.shouldSkipProbe(task.key.hash, entry) {
+		return // frozen egress IP: queued task may have been enqueued before the block
 	}
 	if entry.IsDisabledBySubscriptions(m.pool.MakeSubLookup()) {
 		return

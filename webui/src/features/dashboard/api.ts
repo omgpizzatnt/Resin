@@ -700,6 +700,49 @@ export async function retryFailedIPQuality(): Promise<number> {
   return toNumber(raw.requeued);
 }
 
+export type IPBlocklistEntry = {
+  ip: string;
+  source: string;
+  blocked_at_ns: number;
+};
+
+export type IPBlocklistBulkCriteria = {
+  timeouts?: boolean;
+  circuit_open?: boolean;
+  bad_quality?: boolean;
+  min_fraud_score?: number;
+  untested?: boolean;
+  manual_ips?: string[];
+};
+
+export type IPBlocklistBulkResult = {
+  blocked: number;
+  new_blocked: number;
+  leases_released: number;
+  entries: IPBlocklistEntry[];
+};
+
+export async function listIPBlocklist(): Promise<IPBlocklistEntry[]> {
+  const raw = await apiRequest<{ items?: IPBlocklistEntry[] }>(`/api/v1/ip-blocklist`);
+  return raw.items ?? [];
+}
+
+export async function blockIPs(criteria: IPBlocklistBulkCriteria): Promise<IPBlocklistBulkResult> {
+  const raw = await apiRequest<IPBlocklistBulkResult>(`/api/v1/ip-blocklist:bulk`, {
+    method: "POST",
+    body: criteria,
+  });
+  return raw;
+}
+
+export async function unblockIPs(ips: string[]): Promise<number> {
+  const raw = await apiRequest<{ removed?: number }>(`/api/v1/ip-blocklist:unblock`, {
+    method: "POST",
+    body: { ips },
+  });
+  return toNumber(raw.removed);
+}
+
 export async function getSnapshotIPQuality(): Promise<SnapshotIPQuality> {
   const raw = await apiRequest<Record<string, unknown>>(`${basePath}/snapshots/ip-quality`);
   const stats = (raw.ip_quality ?? {}) as Record<string, unknown>;

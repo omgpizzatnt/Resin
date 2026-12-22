@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Resinat/Resin/internal/blocklist"
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/geoip"
 	"github.com/Resinat/Resin/internal/metrics"
@@ -38,11 +39,13 @@ type topologyRuntime struct {
 	probeMgr         *probe.ProbeManager
 	scheduler        *topology.SubscriptionScheduler
 	ephemeralCleaner *topology.EphemeralCleaner
+	circuitNoEgressCleaner *topology.CircuitNoEgressCleaner
 	router           *routing.Router
 	leaseCleaner     *routing.LeaseCleaner
 	outboundMgr      *outbound.OutboundManager
 	singboxBuilder   *outbound.SingboxBuilder // for Close on shutdown
 	quality          *quality.Manager
+	blocklist        *blocklist.Manager
 }
 
 const downloadUserAgent = "clash.meta"
@@ -89,6 +92,12 @@ func loadRuntimeConfig(engine *state.StateEngine) *config.RuntimeConfig {
 	}
 	log.Printf("Loaded persisted runtime config (version %d)", ver)
 	config.FillIPQualityDefaults(runtimeCfg)
+	// Persisted before the field existed: the sweep would otherwise read as
+	// "disabled" and silently stop working.
+	if runtimeCfg.CircuitNoEgressDisableAfter == 0 {
+		runtimeCfg.CircuitNoEgressDisableAfter = config.NewDefaultRuntimeConfig().CircuitNoEgressDisableAfter
+		log.Printf("Backfilled circuit_no_egress_disable_after to %v", runtimeCfg.CircuitNoEgressDisableAfter.Std())
+	}
 	return runtimeCfg
 }
 
@@ -242,6 +251,24 @@ func newTopologyRuntime(
 	})
 	log.Println("Topology: GlobalNodePool initialized")
 
+	// Egress IP blocklist: frozen IPs are skipped by probes, quality
+	// lookups and platform views; sticky leases on them are released by
+	// the control plane when IPs enter or leave the list.
+	blocklistMgr := blocklist.NewManager()
+	blocklistMgr.SetStore(engine)
+	if err := blocklistMgr.Load(); err != nil {
+		return nil, fmt.Errorf("load ip blocklist: %w", err)
+	}
+	blocklistMgr.SetOnChange(func(ip string) {
+		if a, err := netip.ParseAddr(ip); err == nil {
+			pool.NotifyIPBlocklistChanged(a)
+		}
+	})
+	platform.SetDefaultBlocklist(func(ip netip.Addr) bool {
+		return blocklistMgr.Contains(ip.String())
+	})
+	log.Println("IP blocklist initialized")
+
 	// IP quality is looked up per egress IP, straight from this host rather than
 	// through the node: the IP is already known, and nodes sharing it share a record.
 	qualityMgr := quality.NewManager(quality.Config{
@@ -298,6 +325,8 @@ func newTopologyRuntime(
 			}
 			return result.Body, nil
 		},
+		// Frozen on the blocklist: the IP is skipped by all quality lookups.
+		Skip: func(ip netip.Addr) bool { return blocklistMgr.Contains(ip.String()) },
 	})
 	if err := qualityMgr.Load(); err != nil {
 		return nil, fmt.Errorf("load ip quality records: %w", err)
@@ -357,6 +386,14 @@ func newTopologyRuntime(
 		LatencyAuthorities: func() []string {
 			return runtimeConfigSnapshot(runtimeCfg).LatencyAuthorities
 		},
+		// Frozen egress IPs cost no probe worker time at all.
+		SkipProbe: func(hash node.Hash, entry *node.NodeEntry) bool {
+			ip := entry.GetEgressIP()
+			if !ip.IsValid() {
+				return false
+			}
+			return blocklistMgr.Contains(ip.String())
+		},
 	})
 
 	pool.SetOnNodeAdded(func(hash node.Hash) {
@@ -400,6 +437,20 @@ func newTopologyRuntime(
 	ephemeralCleaner.SetOnNodeEvicted(func(subID string, hash node.Hash) {
 		engine.MarkSubscriptionNode(subID, hash.Hex())
 	})
+	// Nodes that stay circuit-open without ever learning their egress IP
+	// cannot be probed usefully; disable them after a configurable delay.
+	// Zero (or negative) delay turns the sweep off.
+	circuitNoEgressCleaner := topology.NewCircuitNoEgressCleaner(
+		subManager,
+		pool,
+		func() int64 {
+			d := time.Duration(runtimeConfigSnapshot(runtimeCfg).CircuitNoEgressDisableAfter)
+			return int64(d)
+		},
+	)
+	circuitNoEgressCleaner.SetOnNodeEvicted(func(subID string, hash node.Hash) {
+		engine.MarkSubscriptionNode(subID, hash.Hex())
+	})
 
 	return &topologyRuntime{
 		subManager:       subManager,
@@ -407,9 +458,11 @@ func newTopologyRuntime(
 		probeMgr:         probeMgr,
 		scheduler:        scheduler,
 		ephemeralCleaner: ephemeralCleaner,
+		circuitNoEgressCleaner: circuitNoEgressCleaner,
 		outboundMgr:      outboundMgr,
 		singboxBuilder:   singboxBuilder,
 		quality:          qualityMgr,
+		blocklist:        blocklistMgr,
 	}, nil
 }
 

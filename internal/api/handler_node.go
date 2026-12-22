@@ -5,9 +5,11 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/service"
 )
 
@@ -144,6 +146,64 @@ func HandleListNodes(cp *service.ControlPlaneService) http.HandlerFunc {
 				return
 			}
 			filters.ProbedSince = &t
+		}
+
+		if v, ok := parseBoolQueryOrWriteInvalid(w, r, "ip_quality_checked"); ok {
+			filters.IPQualityChecked = v
+		} else {
+			return
+		}
+		if v, ok := parseBoolQueryOrWriteInvalid(w, r, "ip_blocked"); ok {
+			filters.IPBlocked = v
+		} else {
+			return
+		}
+
+		// IP quality multi-dimension filter: any ip_quality_* parameter
+		// enables it; omitted dimensions stay ANY.
+		if q.Has("ip_quality_max_fraud_score") || q.Has("ip_quality_ip_type") || q.Has("ip_quality_residential") || q.Has("ip_quality_allow_unknown") {
+			qualityFilter := model.IPQualityFilter{
+				IPType:      model.IPQualityAny,
+				Residential: model.IPQualityAny,
+			}
+			if v := q.Get("ip_quality_max_fraud_score"); v != "" {
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 || n > 100 {
+					writeInvalidArgument(w, "ip_quality_max_fraud_score: integer 0-100 required")
+					return
+				}
+				qualityFilter.MaxFraudScore = n
+			}
+			if v := q.Get("ip_quality_ip_type"); v != "" {
+				switch strings.ToUpper(v) {
+				case "ANY":
+				case "NATIVE":
+					qualityFilter.IPType = model.IPQualityNative
+				case "BROADCAST":
+					qualityFilter.IPType = model.IPQualityBroadcast
+				default:
+					writeInvalidArgument(w, "ip_quality_ip_type: must be ANY, NATIVE or BROADCAST")
+					return
+				}
+			}
+			if v := q.Get("ip_quality_residential"); v != "" {
+				switch strings.ToUpper(v) {
+				case "ANY":
+				case "RESIDENTIAL":
+					qualityFilter.Residential = model.IPQualityResidential
+				case "DATACENTER":
+					qualityFilter.Residential = model.IPQualityDatacenter
+				default:
+					writeInvalidArgument(w, "ip_quality_residential: must be ANY, RESIDENTIAL or DATACENTER")
+					return
+				}
+			}
+			if v, ok := parseBoolQueryOrWriteInvalid(w, r, "ip_quality_allow_unknown"); ok && v != nil {
+				qualityFilter.AllowUnknown = *v
+			} else if !ok {
+				return
+			}
+			filters.IPQualityFilter = &qualityFilter
 		}
 
 		nodes, err := cp.ListNodes(filters)
