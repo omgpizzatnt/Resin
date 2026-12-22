@@ -28,6 +28,7 @@ import (
 type proxyE2EEnv struct {
 	pool   *topology.GlobalNodePool
 	router *routing.Router
+	subMgr *topology.SubscriptionManager
 }
 
 func newProxyE2EEnv(t *testing.T) *proxyE2EEnv {
@@ -87,7 +88,46 @@ func newProxyE2EEnv(t *testing.T) *proxyE2EEnv {
 	return &proxyE2EEnv{
 		pool:   pool,
 		router: router,
+		subMgr: subMgr,
 	}
+}
+
+// addSecondE2ENode registers another healthy node under the env's
+// subscription so connect failures have somewhere to re-route to.
+func addSecondE2ENode(t *testing.T, env *proxyE2EEnv, raw json.RawMessage, egressIP string) node.Hash {
+	t.Helper()
+	hash := node.HashFromRawOptions(raw)
+	sub, ok := env.subMgr.Get("sub-1")
+	if !ok {
+		t.Fatal("sub-1 missing from env subscription manager")
+	}
+	sub.ManagedNodes().StoreNode(hash, subscription.ManagedNode{Tags: []string{"tag"}})
+	env.pool.AddNodeFromSub(hash, raw, sub.ID)
+
+	entry, ok := env.pool.GetEntry(hash)
+	if !ok {
+		t.Fatalf("second node %s not in pool", hash.Hex())
+	}
+	obMgr := outbound.NewOutboundManager(env.pool, &testutil.StubOutboundBuilder{})
+	obMgr.EnsureNodeOutbound(hash)
+	entry.SetEgressIP(netip.MustParseAddr(egressIP))
+	entry.LatencyTable.Update("example.com", 30*time.Millisecond, 10*time.Minute)
+	env.pool.RecordResult(hash, true)
+	env.pool.RebuildAllPlatforms()
+	if !platViewContains(t, env, hash) {
+		t.Fatalf("second node %s missing from platform view after rebuild", hash.Hex())
+	}
+	return hash
+}
+
+func platViewContains(t *testing.T, env *proxyE2EEnv, h node.Hash) bool {
+	t.Helper()
+	found := false
+	env.pool.RangePlatforms(func(p *platform.Platform) bool {
+		found = p.View().Contains(h)
+		return true
+	})
+	return found
 }
 
 func setProxyE2EOutboundDialFunc(

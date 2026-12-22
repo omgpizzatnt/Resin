@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/outbound"
 	"github.com/Resinat/Resin/internal/routing"
 	"github.com/sagernet/sing-box/adapter"
@@ -11,14 +12,18 @@ type routedOutbound struct {
 	Outbound adapter.Outbound
 }
 
+// resolveRoutedOutbound routes the request and loads the winning node's
+// outbound. exclude skips nodes already tried (and failed) on this request,
+// enabling the connect-retry loop to move to a different node.
 func resolveRoutedOutbound(
 	router *routing.Router,
 	pool outbound.PoolAccessor,
 	platformName string,
 	account string,
 	target string,
+	exclude []node.Hash,
 ) (routedOutbound, *ProxyError) {
-	result, err := router.RouteRequest(platformName, account, target)
+	result, err := router.RouteRequestExcluding(platformName, account, target, exclude)
 	if err != nil {
 		return routedOutbound{}, mapRouteError(err)
 	}

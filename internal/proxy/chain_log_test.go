@@ -114,7 +114,7 @@ func TestChainRequestLogFollowsActualConnection(t *testing.T) {
 		}
 	}
 	transport := func() *http.Transport {
-		routed, routeErr := resolveRoutedOutbound(router, pool, "p", "", target.Listener.Addr().String())
+		routed, routeErr := resolveRoutedOutbound(router, pool, "p", "", target.Listener.Addr().String(), nil)
 		if routeErr != nil {
 			t.Fatal(routeErr)
 		}

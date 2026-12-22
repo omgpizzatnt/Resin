@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -15,6 +16,17 @@ import (
 	"github.com/Resinat/Resin/internal/outbound"
 	"github.com/Resinat/Resin/internal/routing"
 	M "github.com/sagernet/sing/common/metadata"
+)
+
+// Connect-retry tuning: a failed upstream connect is a per-node event, so the
+// request re-routes to another node instead of failing. Bounded in both
+// attempts and wall time so a fully-dead pool still fails fast.
+const (
+	connectMaxAttempts = 3
+	connectRetryBudget = 45 * time.Second
+	// Per-attempt dial deadline: most nodes fail fast when dead, and this cap
+	// keeps the total budget well inside interactive expectations.
+	connectDialTimeout = 15 * time.Second
 )
 
 type tunnelDeps struct {
@@ -79,68 +91,129 @@ func prepareConnectTunnel(
 		return prepareDirectConnectTunnel(ctx, deps, target)
 	}
 
-	routed, routeErr := resolveRoutedOutbound(deps.router, deps.pool, platformName, account, target)
-	if routeErr != nil {
-		return tunnelPrepareResult{proxyErr: routeErr}
+	if guardErr := testNet2TargetError(target); guardErr != nil {
+		return tunnelPrepareResult{proxyErr: guardErr}
 	}
 
-	domain := netutil.ExtractDomain(target)
-	nodeHashRaw := routed.Route.NodeHash
-	if deps.health != nil {
-		go recordLatencyForVersion(deps.health, nodeHashRaw, routed.Route.NodeVersion, domain, nil)
-	}
+	// A single request may bounce across several nodes: when the picked
+	// node's upstream connect fails, re-route while excluding the nodes
+	// already tried, bounded by connectMaxAttempts / connectRetryBudget.
+	// This is the difference between "one bad node kills the request" and
+	// the pool self-healing around dead proxies in a few seconds.
+	start := time.Now()
+	var excluded []node.Hash
+	var lastResult tunnelPrepareResult
+	for attempt := 1; ; attempt++ {
+		remaining := connectRetryBudget - time.Since(start)
+		if attempt > connectMaxAttempts || remaining <= 0 {
+			break
+		}
 
-	rawConn, err := routed.Outbound.DialContext(ctx, "tcp", M.ParseSocksaddr(target))
-	if err != nil {
-		proxyErr := classifyConnectError(err)
-		if proxyErr == nil {
-			return tunnelPrepareResult{
-				route:    routed.Route,
-				canceled: true,
+		routed, routeErr := resolveRoutedOutbound(deps.router, deps.pool, platformName, account, target, excluded)
+		if routeErr != nil {
+			if lastResult.route.PlatformID != "" {
+				// Every remaining node is excluded after failed connects:
+				// surface the last connect failure as the root cause.
+				return lastResult
+			}
+			return tunnelPrepareResult{proxyErr: routeErr}
+		}
+
+		domain := netutil.ExtractDomain(target)
+		nodeHashRaw := routed.Route.NodeHash
+		if deps.health != nil {
+			go recordLatencyForVersion(deps.health, nodeHashRaw, routed.Route.NodeVersion, domain, nil)
+		}
+
+		dialTimeout := connectDialTimeout
+		if remaining < dialTimeout {
+			dialTimeout = remaining
+		}
+		dialCtx, cancelDial := context.WithTimeout(ctx, dialTimeout)
+		rawConn, err := routed.Outbound.DialContext(dialCtx, "tcp", M.ParseSocksaddr(target))
+		cancelDial()
+		if err != nil {
+			proxyErr := classifyConnectError(err)
+			if proxyErr == nil {
+				return tunnelPrepareResult{
+					route:    routed.Route,
+					canceled: true,
+				}
+			}
+			if deps.health != nil {
+				recordPassiveFailureAsync(deps.health, routed.Route, err, node.RelayInfo{})
+			}
+			lastResult = tunnelPrepareResult{
+				route:         routed.Route,
+				proxyErr:      proxyErr,
+				upstreamStage: "connect_dial",
+				upstreamErr:   err,
+			}
+			// Only a failed/timeout connect is worth re-routing: the upstream
+			// node may just be dead and another node can serve the request.
+			// Relay and other errors are not fixable by switching nodes.
+			if proxyErr == ErrUpstreamTimeout || proxyErr == ErrUpstreamConnectFailed {
+				excluded = append(excluded, routed.Route.NodeHash)
+				continue
+			}
+			return lastResult
+		}
+
+		relayInfo := node.RelayInfoFromConn(rawConn)
+		recordResult := func(ok bool, err error) {
+			if deps.health != nil {
+				if ok {
+					recordPassiveResultAsync(deps.health, routed.Route, true, relayInfo)
+				} else {
+					recordPassiveFailureAsync(deps.health, routed.Route, relayInfo.WrapError(err), relayInfo)
+				}
 			}
 		}
-		if deps.health != nil {
-			recordPassiveFailureAsync(deps.health, routed.Route, err, node.RelayInfo{})
+
+		var upstreamBase net.Conn = rawConn
+		if deps.metricsSink != nil {
+			deps.metricsSink.OnConnectionLifecycle(ConnectionOutbound, ConnectionOpen)
+			upstreamBase = newCountingConn(rawConn, deps.metricsSink)
 		}
+
+		upstreamConn := newTLSLatencyConn(upstreamBase, func(latency time.Duration) {
+			if deps.health != nil {
+				recordLatencyForVersion(deps.health, nodeHashRaw, routed.Route.NodeVersion, domain, &latency)
+			}
+		})
+
 		return tunnelPrepareResult{
-			route:         routed.Route,
-			proxyErr:      proxyErr,
-			upstreamStage: "connect_dial",
-			upstreamErr:   err,
+			route: routed.Route,
+			relay: relayInfo,
+			session: &preparedTunnel{
+				upstreamConn: upstreamConn,
+				recordResult: recordResult,
+			},
 		}
 	}
+	return lastResult
+}
 
-	relayInfo := node.RelayInfoFromConn(rawConn)
-	recordResult := func(ok bool, err error) {
-		if deps.health != nil {
-			if ok {
-				recordPassiveResultAsync(deps.health, routed.Route, true, relayInfo)
-			} else {
-				recordPassiveFailureAsync(deps.health, routed.Route, relayInfo.WrapError(err), relayInfo)
-			}
-		}
+// testNet2TargetError detects targets in 198.18.0.0/15 (TEST-NET-2), which
+// never appear in real routing. Most often a client's local DNS sinkholed
+// the target host and the client sent the sinkhole IP through a non-"h"
+// SOCKS5 form (local resolution) — no amount of re-routing can reach such a
+// target, so fail fast with a diagnostic error instead of burning connect
+// timeouts on the pool.
+func testNet2TargetError(target string) *ProxyError {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return nil
 	}
-
-	var upstreamBase net.Conn = rawConn
-	if deps.metricsSink != nil {
-		deps.metricsSink.OnConnectionLifecycle(ConnectionOutbound, ConnectionOpen)
-		upstreamBase = newCountingConn(rawConn, deps.metricsSink)
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil
 	}
-
-	upstreamConn := newTLSLatencyConn(upstreamBase, func(latency time.Duration) {
-		if deps.health != nil {
-			recordLatencyForVersion(deps.health, nodeHashRaw, routed.Route.NodeVersion, domain, &latency)
-		}
-	})
-
-	return tunnelPrepareResult{
-		route: routed.Route,
-		relay: relayInfo,
-		session: &preparedTunnel{
-			upstreamConn: upstreamConn,
-			recordResult: recordResult,
-		},
+	v4 := ip.As4()
+	if v4[0] != 198 || v4[1]&^0x01 != 18 {
+		return nil
 	}
+	return ErrTargetIPUnroutable
 }
 
 func prepareDirectConnectTunnel(ctx context.Context, deps tunnelDeps, target string) tunnelPrepareResult {

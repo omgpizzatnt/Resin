@@ -55,6 +55,11 @@ var (
 		ResinError: "ACCOUNT_REJECTED",
 		Message:    "Account extraction failed and platform rejects unmatched requests",
 	}
+	ErrTargetIPUnroutable = &ProxyError{
+		HTTPCode:   http.StatusBadRequest,
+		ResinError: "TARGET_IP_UNROUTABLE",
+		Message:    "Target IP is in 198.18.0.0/15 (TEST-NET-2), unreachable by any upstream node: the client sent a locally sinkholed IP (use the proxy-side DNS form, e.g. socks5h://)",
+	}
 	ErrNoAvailableNodes = &ProxyError{
 		HTTPCode:   http.StatusServiceUnavailable,
 		ResinError: "NO_AVAILABLE_NODES",

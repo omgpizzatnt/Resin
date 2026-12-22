@@ -12,6 +12,28 @@ import (
 
 var ErrNoAvailableNodes = errors.New("no available nodes")
 
+// nodeSet converts an exclude list into a lookup set; nil list yields nil set.
+func nodeSet(list []node.Hash) map[node.Hash]struct{} {
+	if len(list) == 0 {
+		return nil
+	}
+	set := make(map[node.Hash]struct{}, len(list))
+	for _, h := range list {
+		set[h] = struct{}{}
+	}
+	return set
+}
+
+// containsNode reports whether h is in the given exclude list.
+func containsNode(list []node.Hash, h node.Hash) bool {
+	for _, x := range list {
+		if x == h {
+			return true
+		}
+	}
+	return false
+}
+
 var randomRouteRNGPool = sync.Pool{
 	New: func() any {
 		return rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
@@ -30,6 +52,7 @@ func randomRoute(
 	targetDomain string,
 	authorities []string,
 	p2cWindow time.Duration,
+	exclude []node.Hash,
 ) (node.Hash, error) {
 	view := plat.View()
 	size := view.Size()
@@ -40,8 +63,29 @@ func randomRoute(
 	rng := randomRouteRNGPool.Get().(*rand.Rand)
 	defer randomRouteRNGPool.Put(rng)
 
-	pick := func() (node.Hash, bool) {
-		return view.RandomPick(rng)
+	var pick func() (node.Hash, bool)
+	if len(exclude) == 0 {
+		pick = func() (node.Hash, bool) {
+			return view.RandomPick(rng)
+		}
+	} else {
+		// With exclusions, sample from the deterministic survivor list so a
+		// live node is never missed by random sampling. This path only runs
+		// on a connect-failure retry, so a full view scan is acceptable.
+		excluded := nodeSet(exclude)
+		candidates := make([]node.Hash, 0, size)
+		view.Range(func(h node.Hash) bool {
+			if _, hit := excluded[h]; !hit {
+				candidates = append(candidates, h)
+			}
+			return true
+		})
+		if len(candidates) == 0 {
+			return node.Zero, ErrNoAvailableNodes
+		}
+		pick = func() (node.Hash, bool) {
+			return candidates[rng.IntN(len(candidates))], true
+		}
 	}
 
 	// Pick 1st candidate.

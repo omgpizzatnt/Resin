@@ -316,3 +316,59 @@ func TestRouteRequest_SelectedNodeRemovedAfterPick_EmitsLeaseRemove(t *testing.T
 		t.Fatal("expected LeaseRemove event when old lease is dropped")
 	}
 }
+
+func TestRouteRequestExcluding_SkipsDeadNodes(t *testing.T) {
+	pool := newRouterTestPool()
+	plat := platform.NewPlatform("plat-excl", "Plat-Excl", nil, nil)
+	plat.StickyTTLNs = int64(time.Hour)
+	pool.addPlatform(plat)
+
+	// Two healthy nodes plus one circuit-open node: only the healthy ones
+	// enter the view, so routing falls back to the alive node whenever the
+	// caller excludes the dead one.
+	deadHash, deadEntry := newRoutableEntry(t, `{"id":"dead-node"}`, "203.0.113.71")
+	aliveHash, aliveEntry := newRoutableEntry(t, `{"id":"alive-node"}`, "203.0.113.72")
+	deadEntry.CircuitOpenSince.Store(time.Now().UnixNano())
+	pool.addEntry(deadHash, deadEntry)
+	pool.addEntry(aliveHash, aliveEntry)
+	pool.rebuildPlatformView(plat)
+
+	// Random routing: excluding the (view-absent) dead node is a no-op and
+	// must still land on the alive node.
+	router := newTestRouter(pool, nil)
+	if _, err := router.RouteRequestExcluding(plat.Name, "", "https://example.com", []node.Hash{}); err != nil {
+		t.Fatalf("route without exclusion failed: %v", err)
+	}
+	if res, err := router.RouteRequestExcluding(plat.Name, "", "https://example.com", []node.Hash{deadHash, deadHash}); err != nil {
+		t.Fatalf("route excluding dead node should still land on the alive node, got %v", err)
+	} else if res.NodeHash != aliveHash {
+		t.Fatalf("expected alive node %s, got %s", aliveHash.Hex(), res.NodeHash.Hex())
+	}
+
+	// Excluding the only view node leaves nothing to route to.
+	_, err := router.RouteRequestExcluding(plat.Name, "", "https://example.com", []node.Hash{aliveHash})
+	if !errors.Is(err, ErrNoAvailableNodes) {
+		t.Fatalf("expected ErrNoAvailableNodes when every view node is excluded, got %v", err)
+	}
+
+	// Sticky routing: an account whose lease node is excluded must recreate
+	// the lease on a different node.
+	state, _ := router.states.LoadOrCompute(plat.ID, func() (*PlatformRoutingState, bool) {
+		return NewPlatformRoutingState(), false
+	})
+	state.Leases.CreateLease("acct-excl", Lease{
+		NodeHash:       aliveHash,
+		EgressIP:       aliveEntry.GetEgressIP(),
+		ExpiryNs:       time.Now().Add(time.Hour).UnixNano(),
+		LastAccessedNs: time.Now().UnixNano(),
+	})
+	// Re-enter the view with the dead node healthy so a lease recreation has
+	// a second candidate to pick from.
+	deadEntry.CircuitOpenSince.Store(0)
+	pool.rebuildPlatformView(plat)
+	if res, err := router.RouteRequestExcluding(plat.Name, "acct-excl", "https://example.com", []node.Hash{aliveHash}); err != nil {
+		t.Fatalf("sticky route excluding the leased node failed: %v", err)
+	} else if res.NodeHash == aliveHash {
+		t.Fatal("sticky route should not land on the excluded leased node")
+	}
+}
