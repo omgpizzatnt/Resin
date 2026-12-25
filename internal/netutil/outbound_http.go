@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +18,80 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
 )
+
+var lookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, network, host)
+}
+
+func dialOutboundWithIPMode(
+	ctx context.Context,
+	outbound adapter.Outbound,
+	network string,
+	addr string,
+	ipMode string,
+) (net.Conn, error) {
+	mode := strings.ToLower(strings.TrimSpace(ipMode))
+	if mode == "" || mode == "auto" {
+		return outbound.DialContext(ctx, network, M.ParseSocksaddr(addr))
+	}
+
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
+	}
+
+	if parsed, parseErr := netip.ParseAddr(host); parseErr == nil {
+		parsed = parsed.Unmap()
+		if mode == "only_v4" && !parsed.Is4() {
+			return nil, fmt.Errorf("only_v4: target %s is not IPv4", addr)
+		}
+		if mode == "only_v6" && !parsed.Is6() {
+			return nil, fmt.Errorf("only_v6: target %s is not IPv6", addr)
+		}
+		return outbound.DialContext(ctx, network, M.ParseSocksaddr(addr))
+	}
+
+	var families []string
+	switch mode {
+	case "prefer_v4":
+		families = []string{"ip4", "ip6"}
+	case "prefer_v6":
+		families = []string{"ip6", "ip4"}
+	case "only_v4":
+		families = []string{"ip4"}
+	case "only_v6":
+		families = []string{"ip6"}
+	default:
+		return outbound.DialContext(ctx, network, M.ParseSocksaddr(addr))
+	}
+
+	var lastErr error
+	for _, fam := range families {
+		ips, resolveErr := lookupNetIP(ctx, fam, host)
+		if resolveErr != nil || len(ips) == 0 {
+			if resolveErr != nil {
+				lastErr = fmt.Errorf("resolve %s (%s): %w", host, fam, resolveErr)
+			} else {
+				lastErr = fmt.Errorf("resolve %s (%s): no addresses", host, fam)
+			}
+			continue
+		}
+		dialNet := "tcp4"
+		if fam == "ip6" {
+			dialNet = "tcp6"
+		}
+		target := net.JoinHostPort(ips[0].Unmap().String(), port)
+		conn, dialErr := outbound.DialContext(ctx, dialNet, M.ParseSocksaddr(target))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = fmt.Errorf("dial %s (%s via %s): %w", host, target, dialNet, dialErr)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no usable address for %s under mode %s", host, mode)
+	}
+	return nil, lastErr
+}
 
 const defaultOutboundUserAgent = "Resin/1.0"
 
@@ -39,6 +115,11 @@ type OutboundHTTPOptions struct {
 	// MaxBodyBytes bounds the response body; a larger body fails the request.
 	// Zero means unlimited.
 	MaxBodyBytes int64
+	// IPMode controls target IP family selection ("auto", "prefer_v4",
+	// "prefer_v6", "only_v4", "only_v6"). When non-auto, hostnames are resolved
+	// to an IP literal before calling outbound.DialContext so remote proxies
+	// connect over the chosen IP family while keeping Host/TLS SNI intact.
+	IPMode string
 }
 
 // OutboundHTTPResult retains the actual connection's relay on success and failure.
@@ -71,7 +152,7 @@ func HTTPGetViaOutbound(
 
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := outbound.DialContext(WithoutHTTPTrace(ctx), network, M.ParseSocksaddr(addr))
+			conn, err := dialOutboundWithIPMode(WithoutHTTPTrace(ctx), outbound, network, addr, opts.IPMode)
 			if err != nil {
 				return nil, err
 			}

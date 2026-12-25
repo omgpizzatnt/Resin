@@ -16,6 +16,7 @@ func TestSubscriptionDefaultRoutingMigrationAndPersistence(t *testing.T) {
 	// Recreate a real pre-feature version and upgrade its existing row. The
 	// migrations newer than the one under test must be undone too.
 	for _, name := range []string{
+		"000016_subscription_quality_ip_mode.down.sql",
 		"000015_safe_residential_features.down.sql",
 		"000014_ip_blocklist.down.sql",
 		"000013_ip_quality.down.sql",

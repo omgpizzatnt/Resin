@@ -2,10 +2,13 @@
 package subscription
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/puzpuzpuz/xsync/v4"
 )
@@ -132,6 +135,7 @@ type Subscription struct {
 	dedupMode                 string
 	dedupMaxPerEndpoint       int
 	activeProbeDisabled       bool
+	qualityIPMode             string
 	// ephemeralNodeEvictDelayNs is the per-subscription eviction delay for
 	// circuit-broken nodes when Ephemeral is enabled.
 	ephemeralNodeEvictDelayNs int64
@@ -262,6 +266,47 @@ func (s *Subscription) ActiveProbeDisabled() bool {
 func (s *Subscription) SetActiveProbeDisabled(disabled bool) {
 	s.mu.Lock()
 	s.activeProbeDisabled = disabled
+	s.mu.Unlock()
+}
+
+// NormalizeQualityIPMode normalizes empty or unknown values to QualityIPModeAuto.
+func NormalizeQualityIPMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case model.QualityIPModePreferV4:
+		return model.QualityIPModePreferV4
+	case model.QualityIPModePreferV6:
+		return model.QualityIPModePreferV6
+	case model.QualityIPModeOnlyV4:
+		return model.QualityIPModeOnlyV4
+	case model.QualityIPModeOnlyV6:
+		return model.QualityIPModeOnlyV6
+	default:
+		return model.QualityIPModeAuto
+	}
+}
+
+// ValidateQualityIPMode validates a subscription quality_ip_mode value.
+func ValidateQualityIPMode(mode string) error {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", model.QualityIPModeAuto, model.QualityIPModePreferV4, model.QualityIPModePreferV6, model.QualityIPModeOnlyV4, model.QualityIPModeOnlyV6:
+		return nil
+	default:
+		return fmt.Errorf("quality_ip_mode: invalid value %q (allowed: auto, prefer_v4, prefer_v6, only_v4, only_v6)", mode)
+	}
+}
+
+// QualityIPMode returns the IP-family mode used for IP quality lookups.
+func (s *Subscription) QualityIPMode() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return NormalizeQualityIPMode(s.qualityIPMode)
+}
+
+// SetQualityIPMode updates the IP-family mode used for IP quality lookups.
+func (s *Subscription) SetQualityIPMode(mode string) {
+	norm := NormalizeQualityIPMode(mode)
+	s.mu.Lock()
+	s.qualityIPMode = norm
 	s.mu.Unlock()
 }
 

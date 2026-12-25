@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/platform"
 	"github.com/Resinat/Resin/internal/subscription"
@@ -688,4 +689,46 @@ func (p *GlobalNodePool) IsActiveProbeDisabled(hash node.Hash, entry *node.NodeE
 		}
 	}
 	return hasEnabled
+}
+
+// QualityIPModeForNode resolves the IP-family mode to use when running IP
+// quality lookups through hash. Checks enabled subscriptions holding the node
+// in deterministic ID order; the first explicit non-"auto" mode wins.
+func (p *GlobalNodePool) QualityIPModeForNode(hash node.Hash) string {
+	if p == nil || p.subLookup == nil {
+		return model.QualityIPModeAuto
+	}
+	entry, ok := p.GetEntry(hash)
+	if !ok || entry == nil {
+		return model.QualityIPModeAuto
+	}
+	subIDs := entry.SubscriptionIDs()
+	if len(subIDs) == 0 {
+		return model.QualityIPModeAuto
+	}
+	bestID := ""
+	bestMode := model.QualityIPModeAuto
+	for _, subID := range subIDs {
+		sub := p.subLookup(subID)
+		if sub == nil || !sub.Enabled() {
+			continue
+		}
+		mn := sub.ManagedNodes()
+		if mn == nil {
+			continue
+		}
+		nodeState, ok := mn.LoadNode(hash)
+		if !ok || nodeState.Evicted {
+			continue
+		}
+		mode := sub.QualityIPMode()
+		if mode == "" || mode == model.QualityIPModeAuto {
+			continue
+		}
+		if bestID == "" || subID < bestID {
+			bestID = subID
+			bestMode = mode
+		}
+	}
+	return bestMode
 }

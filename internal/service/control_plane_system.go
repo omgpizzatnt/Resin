@@ -138,6 +138,7 @@ var subscriptionPatchAllowedFields = map[string]bool{
 	"dedup_mode":                 true,
 	"dedup_max_per_endpoint":     true,
 	"active_probe_disabled":      true,
+	"quality_ip_mode":            true,
 	"ephemeral_node_evict_delay": true,
 }
 

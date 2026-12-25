@@ -58,6 +58,15 @@ const (
 	DedupModeEndpoint       = "endpoint"
 )
 
+// Subscription IP quality lookup IP-family modes.
+const (
+	QualityIPModeAuto     = "auto"
+	QualityIPModePreferV4 = "prefer_v4"
+	QualityIPModePreferV6 = "prefer_v6"
+	QualityIPModeOnlyV4   = "only_v4"
+	QualityIPModeOnlyV6   = "only_v6"
+)
+
 // Subscription represents a node subscription source.
 type Subscription struct {
 	ID                        string `json:"id"`
@@ -75,6 +84,7 @@ type Subscription struct {
 	DedupMode                 string `json:"dedup_mode"`
 	DedupMaxPerEndpoint       int    `json:"dedup_max_per_endpoint"`
 	ActiveProbeDisabled       bool   `json:"active_probe_disabled"`
+	QualityIPMode             string `json:"quality_ip_mode"`
 	EphemeralNodeEvictDelayNs int64  `json:"ephemeral_node_evict_delay_ns"`
 	CreatedAtNs               int64  `json:"created_at_ns"`
 	UpdatedAtNs               int64  `json:"updated_at_ns"`

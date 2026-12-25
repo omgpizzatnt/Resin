@@ -34,7 +34,8 @@ const (
 	stateVersionIPQualityTable                   = 13
 	stateVersionIPBlocklist                      = 14
 	stateVersionSafeResidentialFeatures          = 15
-	stateLatestVersion                           = stateVersionSafeResidentialFeatures
+	stateVersionSubscriptionQualityIPMode        = 16
+	stateLatestVersion                           = stateVersionSubscriptionQualityIPMode
 	stateLegacyBaselineVersion                   = stateVersionAddFixedAccountHeader
 
 	stateBaseSchemaMigration = stateMigrationsPath + "/000001_state_base.up.sql"

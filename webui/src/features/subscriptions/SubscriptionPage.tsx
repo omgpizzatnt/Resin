@@ -63,6 +63,7 @@ const subscriptionCreateSchema = z.object({
   dedup_mode: z.enum(["none", "strict_endpoint", "endpoint"]),
   dedup_max_per_endpoint: z.string().trim().optional(),
   active_probe_disabled: z.boolean(),
+  quality_ip_mode: z.enum(["auto", "prefer_v4", "prefer_v6", "only_v4", "only_v6"]),
   chain_mode: z.enum(["off", "relay", "landing"]),
 }).superRefine((value, ctx) => {
   const url = value.url.trim();
@@ -170,6 +171,7 @@ function subscriptionToEditForm(subscription: Subscription): SubscriptionEditFor
     dedup_mode: subscription.dedup_mode ?? "none",
     dedup_max_per_endpoint: String(subscription.dedup_max_per_endpoint ?? 1),
     active_probe_disabled: Boolean(subscription.active_probe_disabled),
+    quality_ip_mode: subscription.quality_ip_mode ?? "auto",
     chain_mode: subscriptionChainMode(subscription),
   };
 }
@@ -268,6 +270,7 @@ export function SubscriptionPage() {
       dedup_mode: "none",
       dedup_max_per_endpoint: "1",
       active_probe_disabled: false,
+      quality_ip_mode: "auto",
       chain_mode: "off",
     },
   });
@@ -291,6 +294,7 @@ export function SubscriptionPage() {
       dedup_mode: "none",
       dedup_max_per_endpoint: "1",
       active_probe_disabled: false,
+      quality_ip_mode: "auto",
       chain_mode: "off",
     },
   });
@@ -365,6 +369,7 @@ export function SubscriptionPage() {
         dedup_mode: "none",
         dedup_max_per_endpoint: "1",
         active_probe_disabled: false,
+      quality_ip_mode: "auto",
         chain_mode: "off",
       });
       showToast("success", t("订阅 {{name}} 创建成功", { name: created.name }));
@@ -391,6 +396,7 @@ export function SubscriptionPage() {
         dedup_mode: formData.dedup_mode,
         dedup_max_per_endpoint: Math.min(10, Math.max(1, Number(formData.dedup_max_per_endpoint || 1) || 1)),
         active_probe_disabled: formData.active_probe_disabled,
+        quality_ip_mode: formData.quality_ip_mode,
         chain_proxy: formData.chain_mode === "landing",
         chain_relay: formData.chain_mode === "relay",
         ...(formData.source_type === "remote"
@@ -548,6 +554,7 @@ export function SubscriptionPage() {
       dedup_mode: values.dedup_mode,
       dedup_max_per_endpoint: Math.min(10, Math.max(1, Number(values.dedup_max_per_endpoint || 1) || 1)),
       active_probe_disabled: values.active_probe_disabled,
+      quality_ip_mode: values.quality_ip_mode,
       chain_proxy: values.chain_mode === "landing",
       chain_relay: values.chain_mode === "relay",
       ...(values.source_type === "remote"
@@ -1127,6 +1134,19 @@ export function SubscriptionPage() {
                     </div>
 
                     <div className="field-group">
+                      <label className="field-label" htmlFor="edit-sub-quality-ip-mode">
+                        <span>{t("IP 质量查询 IP 栈")}</span>
+                      </label>
+                      <Select id="edit-sub-quality-ip-mode" {...editForm.register("quality_ip_mode")}>
+                        <option value="auto">{t("自动（跟随节点默认）")}</option>
+                        <option value="prefer_v4">{t("优先 IPv4（失败回退 IPv6）")}</option>
+                        <option value="prefer_v6">{t("优先 IPv6（失败回退 IPv4）")}</option>
+                        <option value="only_v4">{t("仅 IPv4")}</option>
+                        <option value="only_v6">{t("仅 IPv6")}</option>
+                      </Select>
+                    </div>
+
+                    <div className="field-group">
                       <label className="field-label field-label-with-info" htmlFor="edit-sub-chain-mode">
                         <span>{t("链式代理")}</span>
                         <span
@@ -1418,6 +1438,19 @@ export function SubscriptionPage() {
                     placeholder="1"
                     {...createForm.register("dedup_max_per_endpoint")}
                   />
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="create-sub-quality-ip-mode">
+                    <span>{t("IP 质量查询 IP 栈")}</span>
+                  </label>
+                  <Select id="create-sub-quality-ip-mode" {...createForm.register("quality_ip_mode")}>
+                    <option value="auto">{t("自动（跟随节点默认）")}</option>
+                    <option value="prefer_v4">{t("优先 IPv4（失败回退 IPv6）")}</option>
+                    <option value="prefer_v6">{t("优先 IPv6（失败回退 IPv4）")}</option>
+                    <option value="only_v4">{t("仅 IPv4")}</option>
+                    <option value="only_v6">{t("仅 IPv6")}</option>
+                  </Select>
                 </div>
 
                 <div className="field-group">

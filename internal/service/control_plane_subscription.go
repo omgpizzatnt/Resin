@@ -38,6 +38,7 @@ type SubscriptionResponse struct {
 	DedupMaxPerEndpoint     int    `json:"dedup_max_per_endpoint"`
 	DedupDropped            int64  `json:"dedup_dropped"`
 	ActiveProbeDisabled     bool   `json:"active_probe_disabled"`
+	QualityIPMode           string `json:"quality_ip_mode"`
 	EphemeralNodeEvictDelay string `json:"ephemeral_node_evict_delay"`
 	Enabled                 bool   `json:"enabled"`
 	DefaultRoutingDisabled  bool   `json:"default_routing_disabled"`
@@ -88,6 +89,7 @@ func (s *ControlPlaneService) subToResponse(sub *subscription.Subscription) Subs
 		DedupMaxPerEndpoint:     sub.DedupMaxPerEndpoint(),
 		DedupDropped:            sub.LastRefreshDedupDropped.Load(),
 		ActiveProbeDisabled:     sub.ActiveProbeDisabled(),
+		QualityIPMode:           sub.QualityIPMode(),
 		EphemeralNodeEvictDelay: time.Duration(sub.EphemeralNodeEvictDelayNs()).String(),
 		Enabled:                 sub.Enabled(),
 		DefaultRoutingDisabled:  sub.DefaultRoutingDisabled(),
@@ -145,6 +147,7 @@ type CreateSubscriptionRequest struct {
 	DedupMode               *string `json:"dedup_mode"`
 	DedupMaxPerEndpoint     *int    `json:"dedup_max_per_endpoint"`
 	ActiveProbeDisabled     *bool   `json:"active_probe_disabled"`
+	QualityIPMode           *string `json:"quality_ip_mode"`
 	EphemeralNodeEvictDelay *string `json:"ephemeral_node_evict_delay"`
 }
 
@@ -258,6 +261,13 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 	if req.ActiveProbeDisabled != nil {
 		activeProbeDisabled = *req.ActiveProbeDisabled
 	}
+	qualityIPMode := model.QualityIPModeAuto
+	if req.QualityIPMode != nil {
+		if err := subscription.ValidateQualityIPMode(*req.QualityIPMode); err != nil {
+			return nil, invalidArg(err.Error())
+		}
+		qualityIPMode = subscription.NormalizeQualityIPMode(*req.QualityIPMode)
+	}
 	ephemeralNodeEvictDelay := defaultSubscriptionEphemeralNodeEvictDelay
 	if req.EphemeralNodeEvictDelay != nil {
 		d, err := time.ParseDuration(*req.EphemeralNodeEvictDelay)
@@ -289,6 +299,7 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 		DedupMode:                 dedupMode,
 		DedupMaxPerEndpoint:       dedupMax,
 		ActiveProbeDisabled:       activeProbeDisabled,
+		QualityIPMode:             qualityIPMode,
 		EphemeralNodeEvictDelayNs: int64(ephemeralNodeEvictDelay),
 		CreatedAtNs:               now,
 		UpdatedAtNs:               now,
@@ -305,6 +316,7 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 	sub.SetDefaultRoutingDisabled(defaultRoutingDisabled)
 	sub.SetDedupConfig(dedupMode, dedupMax)
 	sub.SetActiveProbeDisabled(activeProbeDisabled)
+	sub.SetQualityIPMode(qualityIPMode)
 	sub.SetChainConfig(chainProxy, chainRelay)
 	sub.SetEphemeralNodeEvictDelayNs(int64(ephemeralNodeEvictDelay))
 	sub.CreatedAtNs = now
@@ -517,6 +529,15 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 	} else if ok {
 		newActiveProbeDisabled = b
 	}
+	newQualityIPMode := sub.QualityIPMode()
+	if s, ok, err := patch.optionalString("quality_ip_mode"); err != nil {
+		return nil, err
+	} else if ok {
+		if err := subscription.ValidateQualityIPMode(s); err != nil {
+			return nil, invalidArg(err.Error())
+		}
+		newQualityIPMode = subscription.NormalizeQualityIPMode(s)
+	}
 
 	newEphemeralNodeEvictDelay := sub.EphemeralNodeEvictDelayNs()
 	if d, ok, err := patch.optionalDurationString("ephemeral_node_evict_delay"); err != nil {
@@ -545,6 +566,7 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 		DedupMode:                 newDedupMode,
 		DedupMaxPerEndpoint:       newDedupMax,
 		ActiveProbeDisabled:       newActiveProbeDisabled,
+		QualityIPMode:             newQualityIPMode,
 		EphemeralNodeEvictDelayNs: newEphemeralNodeEvictDelay,
 		CreatedAtNs:               sub.CreatedAtNs,
 		UpdatedAtNs:               now,
@@ -589,6 +611,7 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 	sub.SetChainConfig(newChainProxy, newChainRelay)
 	sub.SetDedupConfig(newDedupMode, newDedupMax)
 	sub.SetActiveProbeDisabled(newActiveProbeDisabled)
+	sub.SetQualityIPMode(newQualityIPMode)
 	sub.SetName(newName)
 	sub.SetEnabled(newEnabled)
 	sub.SetDefaultRoutingDisabled(newDefaultRoutingDisabled)

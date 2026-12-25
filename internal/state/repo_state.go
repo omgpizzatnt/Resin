@@ -414,6 +414,13 @@ func (r *StateRepo) UpsertSubscription(s model.Subscription) error {
 	default:
 		return fmt.Errorf("dedup_mode: invalid value %q", s.DedupMode)
 	}
+	switch s.QualityIPMode {
+	case "", model.QualityIPModeAuto:
+		s.QualityIPMode = model.QualityIPModeAuto
+	case model.QualityIPModePreferV4, model.QualityIPModePreferV6, model.QualityIPModeOnlyV4, model.QualityIPModeOnlyV6:
+	default:
+		return fmt.Errorf("quality_ip_mode: invalid value %q", s.QualityIPMode)
+	}
 	if s.DedupMaxPerEndpoint <= 0 {
 		s.DedupMaxPerEndpoint = 1
 	}
@@ -424,8 +431,8 @@ func (r *StateRepo) UpsertSubscription(s model.Subscription) error {
 	_, err := r.db.Exec(`
 			INSERT INTO subscriptions (id, name, source_type, url, content, update_interval_ns, enabled,
 			                           ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled,
-			                           dedup_mode, dedup_max_per_endpoint, active_probe_disabled)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                           dedup_mode, dedup_max_per_endpoint, active_probe_disabled, quality_ip_mode)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				name               = excluded.name,
 				source_type        = excluded.source_type,
@@ -441,11 +448,12 @@ func (r *StateRepo) UpsertSubscription(s model.Subscription) error {
 				dedup_mode = excluded.dedup_mode,
 				dedup_max_per_endpoint = excluded.dedup_max_per_endpoint,
 				active_probe_disabled = excluded.active_probe_disabled,
+				quality_ip_mode = excluded.quality_ip_mode,
 				ephemeral_node_evict_delay_ns = excluded.ephemeral_node_evict_delay_ns,
 				updated_at_ns      = excluded.updated_at_ns
 		`, s.ID, s.Name, s.SourceType, s.URL, s.Content, s.UpdateIntervalNs, s.Enabled,
 		s.Ephemeral, s.IncrementalAliveNodes, s.EphemeralNodeEvictDelayNs, s.CreatedAtNs, s.UpdatedAtNs, s.ChainProxy, s.ChainRelay, s.DefaultRoutingDisabled,
-		s.DedupMode, s.DedupMaxPerEndpoint, s.ActiveProbeDisabled)
+		s.DedupMode, s.DedupMaxPerEndpoint, s.ActiveProbeDisabled, s.QualityIPMode)
 	return err
 }
 
@@ -469,7 +477,7 @@ func (r *StateRepo) DeleteSubscription(id string) error {
 func (r *StateRepo) ListSubscriptions() ([]model.Subscription, error) {
 	rows, err := r.db.Query(`SELECT id, name, source_type, url, content, update_interval_ns, enabled,
 		ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled,
-		dedup_mode, dedup_max_per_endpoint, active_probe_disabled FROM subscriptions`)
+		dedup_mode, dedup_max_per_endpoint, active_probe_disabled, quality_ip_mode FROM subscriptions`)
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +488,7 @@ func (r *StateRepo) ListSubscriptions() ([]model.Subscription, error) {
 		var s model.Subscription
 		if err := rows.Scan(&s.ID, &s.Name, &s.SourceType, &s.URL, &s.Content, &s.UpdateIntervalNs, &s.Enabled,
 			&s.Ephemeral, &s.IncrementalAliveNodes, &s.EphemeralNodeEvictDelayNs, &s.CreatedAtNs, &s.UpdatedAtNs, &s.ChainProxy, &s.ChainRelay, &s.DefaultRoutingDisabled,
-			&s.DedupMode, &s.DedupMaxPerEndpoint, &s.ActiveProbeDisabled); err != nil {
+			&s.DedupMode, &s.DedupMaxPerEndpoint, &s.ActiveProbeDisabled, &s.QualityIPMode); err != nil {
 			return nil, err
 		}
 		if s.SourceType == "" {
@@ -488,6 +496,9 @@ func (r *StateRepo) ListSubscriptions() ([]model.Subscription, error) {
 		}
 		if s.DedupMode == "" {
 			s.DedupMode = model.DedupModeNone
+		}
+		if s.QualityIPMode == "" {
+			s.QualityIPMode = model.QualityIPModeAuto
 		}
 		if s.DedupMaxPerEndpoint <= 0 {
 			s.DedupMaxPerEndpoint = 1

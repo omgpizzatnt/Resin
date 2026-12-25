@@ -347,6 +347,7 @@ func newTopologyRuntime(
 			result, err := netutil.HTTPGetViaOutbound(ctx, *outboundPtr, url, netutil.OutboundHTTPOptions{
 				RequireStatusOK: true,
 				MaxBodyBytes:    quality.MaxResponseBytes,
+				IPMode:          pool.QualityIPModeForNode(hash),
 			})
 			if err != nil {
 				return nil, err
@@ -541,6 +542,7 @@ func bootstrapTopology(
 		sub.SetDefaultRoutingDisabled(ms.DefaultRoutingDisabled)
 		sub.SetDedupConfig(ms.DedupMode, ms.DedupMaxPerEndpoint)
 		sub.SetActiveProbeDisabled(ms.ActiveProbeDisabled)
+		sub.SetQualityIPMode(ms.QualityIPMode)
 		sub.SetChainConfig(ms.ChainProxy, ms.ChainRelay)
 		sub.SetEphemeralNodeEvictDelayNs(ms.EphemeralNodeEvictDelayNs)
 		sub.CreatedAtNs = ms.CreatedAtNs
