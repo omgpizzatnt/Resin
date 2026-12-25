@@ -391,11 +391,36 @@ func (m *Manager) waitRateLimit() bool {
 	}
 }
 
-// lookup fetches one IP through its node. When CrossCheck is enabled, it
-// queries each distinct provider family (ippure, ipapi.is, ip-api.com) and
+// ProbeNow runs a synchronous IP quality lookup for ip through hash, bypassing
+// TTL, fail-backoff, and SkipHosting so users can manually retry failed or
+// stale entries immediately. Frozen blocklist IPs are still refused.
+func (m *Manager) ProbeNow(ip netip.Addr, hash node.Hash) (*Record, error) {
+	if !m.Enabled() {
+		return nil, errors.New("ip quality detection is disabled")
+	}
+	ip = normalizeIP(ip)
+	if !ip.IsValid() {
+		return nil, errors.New("invalid egress IP")
+	}
+	if m.cfg.Skip != nil && m.cfg.Skip(ip) {
+		return nil, errors.New("egress IP is frozen on the blocklist")
+	}
+	if _, loaded := m.pending.LoadOrStore(ip, struct{}{}); loaded {
+		return nil, errors.New("ip quality lookup already in progress for this IP")
+	}
+	defer m.pending.Delete(ip)
+	return m.lookupWithResult(qualityItem{ip: ip, hash: hash})
+}
+
+func (m *Manager) lookup(item qualityItem) {
+	_, _ = m.lookupWithResult(item)
+}
+
+// lookupWithResult fetches one IP through its node. When CrossCheck is enabled,
+// it queries each distinct provider family (ippure, ipapi.is, ip-api.com) and
 // merges conservatively so proxy/vpn/tor/abuser/hosting flags are caught even
 // when a single source misses them.
-func (m *Manager) lookup(item qualityItem) {
+func (m *Manager) lookupWithResult(item qualityItem) (*Record, error) {
 	urls := m.lookupURLs()
 	crossCheck := m.cfg.CrossCheck != nil && m.cfg.CrossCheck()
 	var merged *Record
@@ -424,25 +449,27 @@ func (m *Manager) lookup(item qualityItem) {
 			// data under the reported IP and leave the target for a retry.
 			if reported, parseErr := netip.ParseAddr(rec.IP); parseErr == nil {
 				m.apply(normalizeIP(reported), rec, nil)
-				m.apply(item.ip, nil, errors.New("egress changed during lookup"))
-				return
+				driftErr := errors.New("egress changed during lookup")
+				m.apply(item.ip, nil, driftErr)
+				return m.Lookup(item.ip), driftErr
 			}
 		}
 		seenFamilies[src] = true
 		merged = mergeRecords(merged, rec)
 		if !crossCheck {
 			m.apply(item.ip, merged, nil)
-			return
+			return m.Lookup(item.ip), nil
 		}
 	}
 	if merged != nil {
 		m.apply(item.ip, merged, nil)
-		return
+		return m.Lookup(item.ip), nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no quality source configured")
 	}
 	m.apply(item.ip, nil, lastErr)
+	return m.Lookup(item.ip), lastErr
 }
 
 // apply stores a lookup outcome. A failed lookup keeps the last good data and

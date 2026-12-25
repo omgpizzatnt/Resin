@@ -5,6 +5,7 @@ import type {
   NodeListQuery,
   NodeSummary,
   PageResponse,
+  QualityProbeResult,
 } from "./types";
 
 const basePath = "/api/v1/nodes";
@@ -131,6 +132,12 @@ export async function probeEgress(hash: string): Promise<EgressProbeResult> {
 
 export async function probeLatency(hash: string): Promise<LatencyProbeResult> {
   return apiRequest<LatencyProbeResult>(`${basePath}/${hash}/actions/probe-latency`, {
+    method: "POST",
+  });
+}
+
+export async function probeQuality(hash: string): Promise<QualityProbeResult> {
+  return apiRequest<QualityProbeResult>(`${basePath}/${hash}/actions/probe-quality`, {
     method: "POST",
   });
 }

@@ -372,3 +372,20 @@ func TestHandleListNodes_DedupEgressIP(t *testing.T) {
 	}
 }
 
+func TestHandleProbeQuality_Validation(t *testing.T) {
+	srv, cp, _ := newControlPlaneTestServer(t)
+
+	sub := subscription.NewSubscription("11111111-1111-1111-1111-111111111111", "sub-q", "https://example.com/q", true, false)
+	cp.SubMgr.Register(sub)
+
+	const raw = `{"type":"ss","server":"1.1.1.1","port":443}`
+	addNodeForNodeListTest(t, cp, sub, raw, "193.3.189.14")
+	h := node.HashFromRawOptions([]byte(raw)).Hex()
+
+	// Without Quality manager wired/enabled, endpoint returns 400 INVALID_ARGUMENT.
+	rec := doJSONRequest(t, srv, http.MethodPost, "/api/v1/nodes/"+h+"/actions/probe-quality", nil, true)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("probe-quality disabled status: got %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+}
+

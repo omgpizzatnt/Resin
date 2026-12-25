@@ -94,3 +94,17 @@ export type EgressProbeResult = {
 export type LatencyProbeResult = {
   latency_ewma_ms: number;
 };
+
+export type QualityProbeResult = {
+  ip: string;
+  fraud_score?: number;
+  is_broadcast?: boolean;
+  is_residential?: boolean;
+  is_proxy?: boolean;
+  is_vpn?: boolean;
+  is_tor?: boolean;
+  is_abuser?: boolean;
+  sources?: string[];
+  status: string;
+  reason?: string;
+};

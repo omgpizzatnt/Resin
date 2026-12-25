@@ -336,6 +336,19 @@ func HandleProbeEgress(cp *service.ControlPlaneService) http.HandlerFunc {
 	}
 }
 
+// HandleProbeQuality returns a handler for POST /api/v1/nodes/{hash}/actions/probe-quality.
+func HandleProbeQuality(cp *service.ControlPlaneService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		hash := PathParam(r, "hash")
+		rec, err := cp.ProbeNodeQuality(hash)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, rec)
+	}
+}
+
 // HandleProbeLatency returns a handler for POST /api/v1/nodes/{hash}/actions/probe-latency.
 func HandleProbeLatency(cp *service.ControlPlaneService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { AlertTriangle, Eraser, Globe, RefreshCw, Sparkles, X, Zap } from "lucide-react";
+import { AlertTriangle, Eraser, Globe, RefreshCw, ShieldCheck, Sparkles, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useLocation } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
@@ -19,14 +19,14 @@ import { formatDateTime, formatRelativeTime } from "../../lib/time";
 import { listPlatforms } from "../platforms/api";
 import type { Platform } from "../platforms/types";
 import { listSubscriptions } from "../subscriptions/api";
-import { getNode, listNodes, probeEgress, probeLatency } from "./api";
+import { getNode, listNodes, probeEgress, probeLatency, probeQuality } from "./api";
 import type { NodeSummary } from "./types";
 import { getAllRegions, getRegionName } from "./regions";
 import type { NodeListFilters, NodeSortBy, SortOrder } from "./types";
 
 type NodeStatusFilter = "all" | "healthy" | "circuit_open" | "error" | "disabled";
 type NodeDisplayStatus = "healthy" | "circuit_open" | "pending_test" | "error" | "disabled";
-type ProbeAction = "egress" | "latency";
+type ProbeAction = "egress" | "latency" | "quality";
 
 type NodeFilterDraft = {
   platform_id: string;
@@ -322,9 +322,11 @@ export function NodesPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pendingEgressHashes, setPendingEgressHashes] = useState<Set<string>>(() => new Set());
   const [pendingLatencyHashes, setPendingLatencyHashes] = useState<Set<string>>(() => new Set());
+  const [pendingQualityHashes, setPendingQualityHashes] = useState<Set<string>>(() => new Set());
   const { toasts, showToast, dismissToast } = useToast();
   const pendingEgressHashesRef = useRef<Set<string>>(new Set());
   const pendingLatencyHashesRef = useRef<Set<string>>(new Set());
+  const pendingQualityHashesRef = useRef<Set<string>>(new Set());
 
   const queryClient = useQueryClient();
 
@@ -460,51 +462,65 @@ export function NodesPage() {
     },
   });
 
-  const markProbePending = (hash: string, action: ProbeAction): boolean => {
-    if (action === "egress") {
-      if (pendingEgressHashesRef.current.has(hash)) {
-        return false;
+  const probeQualityMutation = useMutation({
+    mutationFn: async (hash: string) => probeQuality(hash),
+    onSuccess: async (result) => {
+      await refreshNodes();
+      await queryClient.invalidateQueries({ queryKey: ["dashboard-ip-quality"] });
+      if (result.fraud_score != null) {
+        showToast(
+          "success",
+          t("IP 质量检测完成：IP={{ip}}，评分={{score}}", {
+            ip: result.ip || "-",
+            score: result.fraud_score,
+          })
+        );
+      } else {
+        showToast("success", t("IP 质量检测完成：IP={{ip}}", { ip: result.ip || "-" }));
       }
-      const next = new Set(pendingEgressHashesRef.current);
-      next.add(hash);
-      pendingEgressHashesRef.current = next;
-      setPendingEgressHashes(next);
-      return true;
-    }
+    },
+    onError: async (error) => {
+      await refreshNodes();
+      await queryClient.invalidateQueries({ queryKey: ["dashboard-ip-quality"] });
+      showToast("error", formatApiErrorMessage(error, t));
+    },
+  });
 
-    if (pendingLatencyHashesRef.current.has(hash)) {
+  const getPendingRefs = (action: ProbeAction) => {
+    if (action === "egress") {
+      return { ref: pendingEgressHashesRef, setter: setPendingEgressHashes, state: pendingEgressHashes };
+    }
+    if (action === "quality") {
+      return { ref: pendingQualityHashesRef, setter: setPendingQualityHashes, state: pendingQualityHashes };
+    }
+    return { ref: pendingLatencyHashesRef, setter: setPendingLatencyHashes, state: pendingLatencyHashes };
+  };
+
+  const markProbePending = (hash: string, action: ProbeAction): boolean => {
+    const { ref, setter } = getPendingRefs(action);
+    if (ref.current.has(hash)) {
       return false;
     }
-    const next = new Set(pendingLatencyHashesRef.current);
+    const next = new Set(ref.current);
     next.add(hash);
-    pendingLatencyHashesRef.current = next;
-    setPendingLatencyHashes(next);
+    ref.current = next;
+    setter(next);
     return true;
   };
 
   const clearProbePending = (hash: string, action: ProbeAction) => {
-    if (action === "egress") {
-      if (!pendingEgressHashesRef.current.has(hash)) {
-        return;
-      }
-      const next = new Set(pendingEgressHashesRef.current);
-      next.delete(hash);
-      pendingEgressHashesRef.current = next;
-      setPendingEgressHashes(next);
+    const { ref, setter } = getPendingRefs(action);
+    if (!ref.current.has(hash)) {
       return;
     }
-
-    if (!pendingLatencyHashesRef.current.has(hash)) {
-      return;
-    }
-    const next = new Set(pendingLatencyHashesRef.current);
+    const next = new Set(ref.current);
     next.delete(hash);
-    pendingLatencyHashesRef.current = next;
-    setPendingLatencyHashes(next);
+    ref.current = next;
+    setter(next);
   };
 
   const isProbePending = (hash: string, action: ProbeAction): boolean =>
-    action === "egress" ? pendingEgressHashes.has(hash) : pendingLatencyHashes.has(hash);
+    getPendingRefs(action).state.has(hash);
 
   const runProbeEgress = async (hash: string) => {
     if (!markProbePending(hash, "egress")) {
@@ -529,6 +545,19 @@ export function NodesPage() {
       // Mutation callbacks already surface the failure to the user.
     } finally {
       clearProbePending(hash, "latency");
+    }
+  };
+
+  const runProbeQuality = async (hash: string) => {
+    if (!markProbePending(hash, "quality")) {
+      return;
+    }
+    try {
+      await probeQualityMutation.mutateAsync(hash);
+    } catch {
+      // Mutation callbacks already surface the failure to the user.
+    } finally {
+      clearProbePending(hash, "quality");
     }
   };
 
@@ -793,6 +822,15 @@ export function NodesPage() {
               disabled={isProbePending(node.node_hash, "latency")}
             >
               <Zap size={14} />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              title={!node.egress_ip ? t("需先探测出出口 IP") : node.ip_quality_status === "failed" ? t("重试 IP 质量") : t("探测 IP 质量")}
+              onClick={() => void runProbeQuality(node.node_hash)}
+              disabled={!node.egress_ip || Boolean(node.ip_egress_blocked) || isProbePending(node.node_hash, "quality")}
+            >
+              <ShieldCheck size={14} />
             </Button>
           </div>
         );
@@ -1092,6 +1130,16 @@ export function NodesPage() {
               </div>
               <div className="drawer-header-actions">
                 <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void runProbeQuality(detailNode.node_hash)}
+                  disabled={!detailNode.egress_ip || Boolean(detailNode.ip_egress_blocked) || isProbePending(detailNode.node_hash, "quality")}
+                  title={!detailNode.egress_ip ? t("需先探测出出口 IP") : t("重试 IP 质量")}
+                >
+                  <ShieldCheck size={14} />
+                  {detailNode.ip_quality_status === "failed" ? t("重试 IP 质量") : t("探测 IP 质量")}
+                </Button>
+                <Button
                   variant="ghost"
                   size="sm"
                   aria-label={t("关闭详情面板")}
@@ -1176,6 +1224,11 @@ export function NodesPage() {
 
                 {detailNode.last_error ? (
                   <div className="callout callout-error">{t("最近错误：{{message}}", { message: detailNode.last_error })}</div>
+                ) : null}
+                {detailNode.ip_quality_failure_reason ? (
+                  <div className="callout callout-warning">
+                    {t("IP 质量")}：{detailNode.ip_quality_failure_reason}
+                  </div>
                 ) : null}
               </section>
 

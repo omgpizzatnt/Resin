@@ -222,6 +222,47 @@ func TestManagerRetryFailed(t *testing.T) {
 	}
 }
 
+func TestManagerProbeNow(t *testing.T) {
+	ip := netip.MustParseAddr("203.0.113.42")
+	frozenIP := netip.MustParseAddr("203.0.113.99")
+	h := node.HashFromRawOptions([]byte(`{"n":"manual"}`))
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+
+	calls := 0
+	m := NewManager(Config{
+		Enabled:     func() bool { return true },
+		URL:         func() string { return "https://ippure.example.com/v1/info" },
+		FailBackoff: func() time.Duration { return time.Hour },
+		SkipHosting: func(addr netip.Addr) bool { return addr == ip },
+		Skip:        func(addr netip.Addr) bool { return addr == frozenIP },
+		Fetch: func(node.Hash, string) ([]byte, error) {
+			calls++
+			return []byte(`{"ip":"203.0.113.42","fraudScore":12,"isResidential":true,"isBroadcast":false}`), nil
+		},
+	})
+	m.now = func() time.Time { return now }
+
+	// Seed a recently-failed record within fail-backoff.
+	m.apply(ip, nil, errors.New("timeout"))
+	if m.Due(ip) {
+		t.Fatal("precondition: failed record should be in backoff")
+	}
+
+	// ProbeNow must bypass backoff and SkipHosting.
+	rec, err := m.ProbeNow(ip, h)
+	if err != nil {
+		t.Fatalf("ProbeNow failed: %v", err)
+	}
+	if calls != 1 || rec == nil || rec.FraudScore == nil || *rec.FraudScore != 12 {
+		t.Fatalf("unexpected ProbeNow result: calls=%d rec=%+v", calls, rec)
+	}
+
+	// ProbeNow must still refuse frozen blocklist IPs.
+	if _, err := m.ProbeNow(frozenIP, h); err == nil {
+		t.Fatal("ProbeNow must refuse frozen blocklist IP")
+	}
+}
+
 // Regression: IP quality lookups must only be queued through healthy nodes;
 // an IP whose nodes are all unhealthy is skipped entirely.
 func TestManagerScanOnlyHealthyNodes(t *testing.T) {

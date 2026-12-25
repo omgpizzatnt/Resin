@@ -299,3 +299,28 @@ func (s *ControlPlaneService) ProbeLatency(hashStr string) (*probe.LatencyProbeR
 	}
 	return result, nil
 }
+
+// ProbeNodeQuality runs an immediate IP quality lookup for the node's current
+// egress IP, bypassing TTL, fail-backoff, and hosting-ASN skip.
+func (s *ControlPlaneService) ProbeNodeQuality(hashStr string) (*quality.Record, error) {
+	h, err := node.ParseHex(hashStr)
+	if err != nil {
+		return nil, invalidArg("node_hash: invalid format")
+	}
+	entry, ok := s.Pool.GetEntry(h)
+	if !ok {
+		return nil, notFound("node not found")
+	}
+	if s.Quality == nil || !s.Quality.Enabled() {
+		return nil, invalidArg("ip quality detection is disabled")
+	}
+	ip := entry.GetEgressIP()
+	if !ip.IsValid() {
+		return nil, invalidArg("node has no egress IP yet; run egress probe first")
+	}
+	rec, err := s.Quality.ProbeNow(ip, h)
+	if err != nil {
+		return nil, internal("ip quality probe failed", err)
+	}
+	return rec, nil
+}
