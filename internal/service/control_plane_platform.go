@@ -944,7 +944,7 @@ func (s *ControlPlaneService) applyNodeIPQuality(ns *NodeSummary, egressIP netip
 	if ns.EgressASNOrg == "" && rec.ASNOrg != "" {
 		ns.EgressASNOrg = rec.ASNOrg
 	}
-	if rec.LastAttemptFailed() {
+	if rec.LastAttemptFailed() || (rec.Status == quality.StatusPartial && rec.Reason != "") {
 		ns.IPQualityFailureReason = rec.Reason
 	}
 	if rec.HasData() {
