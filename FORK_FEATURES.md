@@ -66,3 +66,27 @@
    - `exclude_hosting`: `true`
    - `ip_quality_filter`: `enabled: true, max_fraud_score: 20, ip_type: "NATIVE", residential: "RESIDENTIAL", block_proxy: true, block_vpn: true, block_tor: true, block_abuser: true, allow_unknown: false`
    - `disable_on_status_codes`: `[403, 429]`
+
+## 从官方 `Resinat/Resin` 迁移注意事项
+
+1. **先备份数据目录（单向升级，不可直接回滚）**：
+   - 启动时会自动执行增量迁移：`state.db` (`000011` → `000015`)、`cache.db` (`000003` → `000005`)，原有订阅、平台、节点与 lease 都会保留。
+   - 升级后的数据库目录**不能**直接切回官方镜像，切换前请先备份 `RESIN_STATE_DIR`（`/var/lib/resin`）和 `RESIN_CACHE_DIR`（`/var/cache/resin`）。
+2. **旧库 `system_config` 的默认行为变化（重点）**：
+   - `GetSystemConfig` 会把旧的 `system_config` JSON 反序列化到空结构体：
+     - **IP 质量检测会自动开启**：`FillIPQualityDefaults` 会将 `ip_quality_enabled`、`ip_quality_cross_check`、`ip_quality_skip_hosting` 全部置为 `true`，并填入默认源（`my.123169.xyz`、`my.ippure.com`、`api.ipapi.is`、`ip-api.com`）。启动后会立即经节点发起质量探测；若节点池很大或按流量计费，建议先调低 `ip_quality_qps` / `ip_quality_concurrency`，或关闭多源交叉验证。
+     - **`egress_probe_leaders_per_ip` 会读成 `0`（不限）**：旧库缺失该字段时**不会**自动回填为新装默认的 `2`（不像 `circuit_no_egress_disable_after` 会自动回填为 `30m`）。升级后请到 WebUI **系统设置**手动设为 `2`（或 `1`）并保存一次，Leader/Follower 省探测才会生效。
+3. **原有订阅与平台行为默认不变**：
+   - 订阅：`dedup_mode` 默认 `none`、`dedup_max_per_endpoint` 默认 `1`、`active_probe_disabled` 默认 `false`。需要折叠伪装重节点时再手动改为 `strict_endpoint` 或 `endpoint`。
+   - 平台：`exclude_hosting` 默认 `false`、`asn_excludes` / `disable_on_status_codes` 默认 `[]`、`ip_quality_filter` 默认关闭、`allocation_policy` 保持原值。
+4. **环境变量与 `GeoLite2-ASN.mmdb`**：
+   - 原有环境变量完全兼容（`RESIN_ADMIN_TOKEN`、`RESIN_PROXY_TOKEN` 仍需显式定义）。
+   - 离线机房 ASN 预筛需自行挂载 `GeoLite2-ASN.mmdb` 并设置 `RESIN_ASN_DB_PATH`，可选通过 `RESIN_HOSTING_ASN`（逗号分隔）追加自定义机房 ASN。未设置或文件不存在时会自动降级为无操作（不报错）；**若文件存在但损坏或无权限，启动会直接失败**。
+5. **WebUI 缓存**：升级后请在浏览器做一次硬刷新（`Ctrl/Cmd+Shift+R`），避免加载旧版静态资源。
+
+## GHCR 镜像
+
+- **镜像地址**：`ghcr.io/omgpizzatnt/resin:latest`（同时推送 `:master`、`:sha-<short>`，支持 `linux/amd64` 与 `linux/arm64`）。
+- **触发规则**（见 `.github/workflows/ghcr.yml`）：仅在推送到 `master`/`main`（忽略 `**.md`、`doc/**` 及 `.github/workflows/close-inactive-issues.yml`）或手动 `workflow_dispatch` 时构建（可选 `platforms` 和自定义 `tag`）。
+- **可见性提示**：个人账号首次创建的 GHCR Package 默认为 Private；若需免登录拉取，请在 GitHub **Packages → resin → Package settings → Change visibility** 中改为 Public，否则宿主机需先 `docker login ghcr.io`。
+
