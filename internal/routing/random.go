@@ -63,6 +63,10 @@ func randomRoute(
 	rng := randomRouteRNGPool.Get().(*rand.Rand)
 	defer randomRouteRNGPool.Put(rng)
 
+	if plat.AllocationPolicy.ByIP() {
+		return routeByUniqueEgressIP(plat, stats, pool, targetDomain, authorities, p2cWindow, exclude, rng)
+	}
+
 	var pick func() (node.Hash, bool)
 	if len(exclude) == 0 {
 		pick = func() (node.Hash, bool) {

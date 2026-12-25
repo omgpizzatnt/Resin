@@ -157,7 +157,9 @@ func (p *GlobalNodePool) SnapshotNodeDynamic(hash node.Hash) *model.NodeDynamic 
 			result = &model.NodeDynamic{
 				Hash: hash.Hex(), ChainProxy: e.RoutingRole() == node.RoleChain,
 				FailureCount: int(e.FailureCount.Load()), CircuitOpenSince: e.CircuitOpenSince.Load(),
-				EgressIP: ip, EgressRegion: e.GetEgressRegion(), EgressUpdatedAtNs: e.LastEgressUpdate.Load(),
+				EgressIP: ip, EgressRegion: e.GetEgressRegion(),
+				EgressASN: e.GetEgressASN(), EgressASNOrg: e.GetEgressASNOrg(), EgressIsHosting: e.IsEgressHosting(),
+				EgressUpdatedAtNs:                  e.LastEgressUpdate.Load(),
 				LastLatencyProbeAttemptNs:          e.LastLatencyProbeAttempt.Load(),
 				LastAuthorityLatencyProbeAttemptNs: e.LastAuthorityLatencyProbeAttempt.Load(),
 				LastEgressUpdateAttemptNs:          e.LastEgressUpdateAttempt.Load(),

@@ -58,6 +58,25 @@ type ProbeConfig struct {
 	// periodic scans, chain recovery, queued task execution and the
 	// synchronous probe APIs; blocked nodes cost no probe worker time.
 	SkipProbe func(hash node.Hash, entry *node.NodeEntry) bool
+
+	// ASNLookup classifies a node's verified egress IP offline via GeoLite2-ASN.
+	ASNLookup func(ip netip.Addr) (asn uint32, org string, isHosting bool)
+
+	// EgressProbeLeadersPerIP limits periodic latency/egress probes to at most
+	// N healthy leader nodes per verified egress IP (0 = probe every node).
+	EgressProbeLeadersPerIP func() int
+
+	// MaxConsecutiveFailures drives exponential probe backoff for failing nodes.
+	MaxConsecutiveFailures func() int
+
+	// MaxRPS caps global probe task starts per second (0 = unlimited).
+	MaxRPS func() float64
+
+	// IsActiveProbeDisabled reports whether a node belongs solely to
+	// subscriptions with active_probe_disabled enabled (skips periodic probes
+	// once the egress IP is learned, while keeping circuit-open recovery at max
+	// interval and manual probes unaffected).
+	IsActiveProbeDisabled func(hash node.Hash, entry *node.NodeEntry) bool
 }
 
 // ProbeManager schedules and executes active probes against nodes in the pool.
@@ -72,6 +91,9 @@ type ProbeManager struct {
 	workerCount    int
 	taskQueue      *probeTaskQueue
 	taskStates     *xsync.Map[probeTaskKey, *probeTaskState]
+	egressLeaders  *egressLeaderSet
+	rateMu         sync.Mutex
+	nextProbeSlot  time.Time
 
 	maxEgressTestInterval           func() time.Duration
 	maxLatencyTestInterval          func() time.Duration
@@ -80,12 +102,23 @@ type ProbeManager struct {
 	latencyAuthorities              func() []string
 	onProbeEvent                    func(kind string)
 	skipProbe                       func(node.Hash, *node.NodeEntry) bool
+	asnLookup                       func(netip.Addr) (uint32, string, bool)
+	egressProbeLeadersPerIP         func() int
+	maxConsecutiveFailures          func() int
+	maxRPS                          func() float64
+	isActiveProbeDisabled           func(node.Hash, *node.NodeEntry) bool
 }
 
 // shouldSkipProbe reports whether the node must be excluded from probing
 // (its egress IP is frozen on the blocklist).
 func (m *ProbeManager) shouldSkipProbe(hash node.Hash, entry *node.NodeEntry) bool {
 	return m.skipProbe != nil && m.skipProbe(hash, entry)
+}
+
+// EgressLeaderStats returns current probe-suppression metrics for duplicate
+// nodes sharing the same verified egress IP.
+func (m *ProbeManager) EgressLeaderStats() EgressLeaderStats {
+	return m.egressLeaders.getStats()
 }
 
 const (
@@ -287,6 +320,7 @@ func NewProbeManager(cfg ProbeConfig) *ProbeManager {
 		workerCount:                     conc,
 		taskQueue:                       newProbeTaskQueue(queueCap, queueCap, cfg.ChooseNormalWhenBoth),
 		taskStates:                      xsync.NewMap[probeTaskKey, *probeTaskState](),
+		egressLeaders:                   newEgressLeaderSet(),
 		maxEgressTestInterval:           cfg.MaxEgressTestInterval,
 		maxLatencyTestInterval:          cfg.MaxLatencyTestInterval,
 		maxAuthorityLatencyTestInterval: cfg.MaxAuthorityLatencyTestInterval,
@@ -294,6 +328,11 @@ func NewProbeManager(cfg ProbeConfig) *ProbeManager {
 		latencyAuthorities:              cfg.LatencyAuthorities,
 		onProbeEvent:                    cfg.OnProbeEvent,
 		skipProbe:                       cfg.SkipProbe,
+		asnLookup:                       cfg.ASNLookup,
+		egressProbeLeadersPerIP:         cfg.EgressProbeLeadersPerIP,
+		maxConsecutiveFailures:          cfg.MaxConsecutiveFailures,
+		maxRPS:                          cfg.MaxRPS,
+		isActiveProbeDisabled:           cfg.IsActiveProbeDisabled,
 	}
 }
 
@@ -496,6 +535,75 @@ func (m *ProbeManager) ProbeLatencySync(hash node.Hash) (*LatencyProbeResult, er
 	}, nil
 }
 
+func (m *ProbeManager) refreshEgressLeaders(now time.Time, subLookup node.SubLookupFunc) {
+	if m.egressLeaders == nil {
+		return
+	}
+	limit := 0
+	if m.egressProbeLeadersPerIP != nil {
+		limit = m.egressProbeLeadersPerIP()
+	}
+	if limit <= 0 {
+		m.egressLeaders.recompute(0, nil, now, nil)
+		return
+	}
+	var authorities []string
+	if m.latencyAuthorities != nil {
+		authorities = m.latencyAuthorities()
+	}
+	var items []leaderItem
+	m.pool.Range(func(h node.Hash, entry *node.NodeEntry) bool {
+		if entry.IsDisabledBySubscriptions(subLookup) || m.shouldSkipProbe(h, entry) {
+			return true
+		}
+		if entry.GetEgressIP().IsValid() {
+			items = append(items, leaderItem{hash: h, entry: entry})
+		}
+		return true
+	})
+	m.egressLeaders.recompute(limit, items, now, authorities)
+}
+
+func (m *ProbeManager) effectiveMaxFailures() int {
+	if m.maxConsecutiveFailures != nil {
+		if n := m.maxConsecutiveFailures(); n > 0 {
+			return n
+		}
+	}
+	return defaultBackoffMaxFailures
+}
+
+func (m *ProbeManager) waitProbeRateLimit() bool {
+	if m.maxRPS == nil {
+		return true
+	}
+	rps := m.maxRPS()
+	if rps <= 0 {
+		return true
+	}
+	interval := time.Duration(float64(time.Second) / rps)
+	if interval <= 0 {
+		return true
+	}
+	m.rateMu.Lock()
+	now := time.Now()
+	if m.nextProbeSlot.Before(now) {
+		m.nextProbeSlot = now
+	}
+	wait := m.nextProbeSlot.Sub(now)
+	m.nextProbeSlot = m.nextProbeSlot.Add(interval)
+	m.rateMu.Unlock()
+	if wait <= 0 {
+		return true
+	}
+	select {
+	case <-m.stopCh:
+		return false
+	case <-time.After(wait):
+		return true
+	}
+}
+
 // scanEgress iterates all pool nodes and probes those due for egress check.
 func (m *ProbeManager) scanEgress() {
 	now := time.Now()
@@ -505,6 +613,8 @@ func (m *ProbeManager) scanEgress() {
 	}
 	lookahead := 15 * time.Second
 	subLookup := m.pool.MakeSubLookup()
+	maxFailures := m.effectiveMaxFailures()
+	m.refreshEgressLeaders(now, subLookup)
 
 	m.pool.Range(func(h node.Hash, entry *node.NodeEntry) bool {
 		// Check stop signal.
@@ -522,14 +632,25 @@ func (m *ProbeManager) scanEgress() {
 			return true // frozen egress IP -> no egress probes
 		}
 
+		if m.isActiveProbeDisabled != nil && m.isActiveProbeDisabled(h, entry) && entry.GetEgressIP().IsValid() {
+			if !entry.IsCircuitOpen() {
+				return true // metered subscription: keep first egress IP, skip periodic refresh
+			}
+		}
+
+		if m.egressLeaders.isSuppressed(h, entry) {
+			return true // standby follower for same egress IP -> skip periodic probe
+		}
+
 		if entry.Outbound.Load() == nil && m.ensureOutbound == nil {
 			return true // skip nil outbound
 		}
 
-		// Check if due: lastAttempt + interval - lookahead <= now.
+		// Check if due with exponential backoff for failing/circuit-open nodes.
 		lastCheck := entry.LastEgressUpdateAttempt.Load()
 		if lastCheck > 0 {
-			nextDue := time.Unix(0, lastCheck).Add(interval).Add(-lookahead)
+			effInterval := backoffProbeInterval(interval, entry, maxFailures)
+			nextDue := time.Unix(0, lastCheck).Add(effInterval).Add(-lookahead)
 			if now.Before(nextDue) {
 				return true // not yet due
 			}
@@ -558,6 +679,7 @@ func (m *ProbeManager) scanLatency() {
 	if m.latencyAuthorities != nil {
 		authorities = m.latencyAuthorities()
 	}
+	m.refreshEgressLeaders(now, subLookup)
 
 	m.pool.Range(func(h node.Hash, entry *node.NodeEntry) bool {
 		select {
@@ -572,6 +694,16 @@ func (m *ProbeManager) scanLatency() {
 
 		if m.shouldSkipProbe(h, entry) {
 			return true // frozen egress IP -> no latency probes
+		}
+
+		if m.isActiveProbeDisabled != nil && m.isActiveProbeDisabled(h, entry) && entry.GetEgressIP().IsValid() {
+			if !entry.IsCircuitOpen() {
+				return true // metered subscription: skip periodic latency probe
+			}
+		}
+
+		if m.egressLeaders.isSuppressed(h, entry) {
+			return true // standby follower for same egress IP -> skip periodic probe
 		}
 
 		if entry.Outbound.Load() == nil && m.ensureOutbound == nil {
@@ -598,6 +730,11 @@ func (m *ProbeManager) runProbeWorker() {
 		state, ok := m.markTaskRunning(task.key)
 		if !ok {
 			continue
+		}
+
+		if !m.waitProbeRateLimit() {
+			m.finishTask(task.key, state)
+			return
 		}
 
 		m.executeTask(task)
@@ -800,11 +937,13 @@ func (m *ProbeManager) isLatencyProbeDue(
 	authorities []string,
 	lookahead time.Duration,
 ) bool {
+	maxFailures := m.effectiveMaxFailures()
 	lastAny := entry.LastLatencyProbeAttempt.Load()
 	if lastAny == 0 {
 		return true
 	}
-	anyDeadline := time.Unix(0, lastAny).Add(maxLatencyInterval).Add(-lookahead)
+	effLatency := backoffProbeInterval(maxLatencyInterval, entry, maxFailures)
+	anyDeadline := time.Unix(0, lastAny).Add(effLatency).Add(-lookahead)
 	if !now.Before(anyDeadline) {
 		return true
 	}
@@ -817,7 +956,8 @@ func (m *ProbeManager) isLatencyProbeDue(
 	if lastAuthority == 0 {
 		return true
 	}
-	authorityDeadline := time.Unix(0, lastAuthority).Add(maxAuthorityInterval).Add(-lookahead)
+	effAuthority := backoffProbeInterval(maxAuthorityInterval, entry, maxFailures)
+	authorityDeadline := time.Unix(0, lastAuthority).Add(effAuthority).Add(-lookahead)
 	return !now.Before(authorityDeadline)
 }
 
@@ -895,6 +1035,10 @@ func (m *ProbeManager) performEgressProbe(hash node.Hash) (netip.Addr, egressPro
 	if err == nil {
 		f.IP = &ip
 		f.Region = loc
+		if m.asnLookup != nil && ip.IsValid() {
+			num, org, isHosting := m.asnLookup(ip)
+			entry.SetEgressASN(num, org, isHosting)
+		}
 	}
 	m.pool.ApplyFeedback(hash, version, f)
 	if err != nil {

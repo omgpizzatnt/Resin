@@ -43,6 +43,13 @@ type Platform struct {
 	AllocationPolicy                 AllocationPolicy
 	PassiveCircuitBreakerDisabled    bool
 	IPQualityFilter                  model.IPQualityFilter
+	ExcludeHosting                   bool
+	ASNExcludes                      []uint32
+	DisableOnStatusCodes             []int
+
+	// disabledNodes tracks nodes auto-disabled on this platform by upstream
+	// HTTP status codes (e.g. 403/429). Independent of global node health.
+	disabledNodes *disabledNodeSet
 
 	// qualityLookup resolves egress IP quality for the IP quality filter.
 	qualityLookup QualityLookupFunc
@@ -74,7 +81,8 @@ func NewPlatformWithTagFilter(id, name string, regexFilters node.TagFilter, regi
 			IPType:      model.IPQualityAny,
 			Residential: model.IPQualityAny,
 		},
-		view: NewRoutableView(),
+		disabledNodes: newDisabledNodeSet(),
+		view:          NewRoutableView(),
 	}
 	if fn := defaultQualityLookup.Load(); fn != nil {
 		plat.qualityLookup = *fn
@@ -141,7 +149,10 @@ func (p *Platform) evaluateNode(
 	subLookup node.SubLookupFunc,
 	geoLookup GeoLookupFunc,
 ) bool {
-	// 0. Disabled nodes are never routable.
+	// 0. Disabled nodes (globally or on this platform) are never routable.
+	if p.IsNodeDisabled(entry.Hash) {
+		return false
+	}
 	if entry.IsDisabledBySubscriptions(subLookup) {
 		return false
 	}
@@ -167,7 +178,12 @@ func (p *Platform) evaluateNode(
 		return false
 	}
 
-	// 5. Region filter (when configured).
+	// 5. Offline ASN / hosting pre-filter (zero external API cost).
+	if !p.matchASNFilter(entry) {
+		return false
+	}
+
+	// 6. Region filter (when configured).
 	if len(p.RegionFilters) > 0 {
 		region := entry.GetRegion(geoLookup)
 		if !MatchRegionFilter(region, p.RegionFilters) {
@@ -175,7 +191,7 @@ func (p *Platform) evaluateNode(
 		}
 	}
 
-	// 6. IP quality filter (when enabled). An IP without a record is unknown.
+	// 7. IP quality filter (when enabled). An IP without a record is unknown.
 	if p.IPQualityFilter.Enabled {
 		var rec *quality.Record
 		if p.qualityLookup != nil {
@@ -186,7 +202,7 @@ func (p *Platform) evaluateNode(
 		}
 	}
 
-	// 7. Has at least one latency record.
+	// 8. Has at least one latency record.
 	if !entry.HasLatency() {
 		return false
 	}

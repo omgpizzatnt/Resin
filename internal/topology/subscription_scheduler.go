@@ -220,6 +220,11 @@ func (s *SubscriptionScheduler) UpdateSubscription(sub *subscription.Subscriptio
 		return
 	}
 
+	// 2b. Optional endpoint fingerprint dedup (strips disguise-tweaked duplicates
+	// before pool insertion or probing).
+	parsed, dedupDropped := subscription.DedupByEndpoint(parsed, sub.DedupMode(), sub.DedupMaxPerEndpoint())
+	sub.LastRefreshDedupDropped.Store(int64(dedupDropped))
+
 	// 3. Build refreshed managed nodes map (lock-free, pure computation).
 	refreshedManagedNodes := subscription.NewManagedNodes()
 	rawByHash := make(map[node.Hash][]byte)

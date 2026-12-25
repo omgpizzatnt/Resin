@@ -296,6 +296,7 @@ func (p *ForwardProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	lifecycle.setHTTPStatus(resp.StatusCode)
 	lifecycle.setNetOK(true)
+	recordUpstreamStatusAsync(p.health, route, resp.StatusCode)
 
 	// Copy end-to-end response headers and body.
 	lifecycle.addIngressBytes(copyEndToEndHeaders(w.Header(), resp.Header))

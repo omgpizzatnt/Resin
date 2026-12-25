@@ -15,11 +15,15 @@ export type RuntimeConfig = {
   ip_quality_enabled: boolean;
   ip_quality_url: string;
   ip_quality_fallback_urls: string[];
+  ip_quality_cross_check?: boolean;
+  ip_quality_skip_hosting?: boolean;
   ip_quality_ttl: string;
   ip_quality_fail_backoff: string;
   ip_quality_concurrency: number;
   ip_quality_qps: number;
   ip_quality_timeout: string;
+  egress_probe_leaders_per_ip?: number;
+  probe_max_rps?: number;
   p2c_latency_window: string;
   latency_decay_window: string;
   cache_flush_interval: string;

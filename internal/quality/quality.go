@@ -40,12 +40,22 @@ const (
 // Record is the quality of one egress IP. nil data fields mean the source did
 // not report that dimension.
 type Record struct {
-	IP            string `json:"ip"`
-	FraudScore    *int   `json:"fraud_score,omitempty"`
-	IsBroadcast   *bool  `json:"is_broadcast,omitempty"`
-	IsResidential *bool  `json:"is_residential,omitempty"`
-	Status        Status `json:"status"`
-	Reason        string `json:"reason,omitempty"`
+	IP            string   `json:"ip"`
+	FraudScore    *int     `json:"fraud_score,omitempty"`
+	IsBroadcast   *bool    `json:"is_broadcast,omitempty"`
+	IsResidential *bool    `json:"is_residential,omitempty"`
+	IsProxy       *bool    `json:"is_proxy,omitempty"`
+	IsVPN         *bool    `json:"is_vpn,omitempty"`
+	IsTor         *bool    `json:"is_tor,omitempty"`
+	IsAbuser      *bool    `json:"is_abuser,omitempty"`
+	IsMobile      *bool    `json:"is_mobile,omitempty"`
+	ASN           uint32   `json:"asn,omitempty"`
+	ASNOrg        string   `json:"asn_org,omitempty"`
+	ISP           string   `json:"isp,omitempty"`
+	Country       string   `json:"country,omitempty"`
+	Sources       []string `json:"sources,omitempty"`
+	Status        Status   `json:"status"`
+	Reason        string   `json:"reason,omitempty"`
 	// CheckedAtNs is the last lookup that returned at least one dimension.
 	CheckedAtNs int64 `json:"checked_at_ns"`
 	// AttemptedAtNs is updated by every lookup, successful or not.
@@ -54,7 +64,8 @@ type Record struct {
 
 // HasData reports whether any dimension is known.
 func (r *Record) HasData() bool {
-	return r != nil && (r.FraudScore != nil || r.IsBroadcast != nil || r.IsResidential != nil)
+	return r != nil && (r.FraudScore != nil || r.IsBroadcast != nil || r.IsResidential != nil ||
+		r.IsProxy != nil || r.IsVPN != nil || r.IsTor != nil || r.IsAbuser != nil)
 }
 
 // Store persists quality records. A nil Store keeps records in memory only.
@@ -71,6 +82,13 @@ type Config struct {
 	FailBackoff func() time.Duration
 	Concurrency func() int
 	QPS         func() float64
+	// CrossCheck, when true, queries all configured sources (primary +
+	// fallbacks) for an egress IP and merges them conservatively. When false,
+	// lookups stop after the first source that returns valid data.
+	CrossCheck func() bool
+	// SkipHosting, when true, skips external quality lookups for egress IPs
+	// already classified offline as datacenter/hosting ASNs.
+	SkipHosting func(ip netip.Addr) bool
 	// RangeEgress visits the egress IP of every pool node together with a
 	// node that egresses from it. healthy reports whether that node is
 	// currently proven working (outbound ready and not circuit-open); IP
@@ -87,7 +105,7 @@ type Config struct {
 	// egress IP, so no IP parameter is appended.
 	Fetch func(hash node.Hash, url string) ([]byte, error)
 	// FallbackURLs returns alternative quality sources tried in order when
-	// the primary URL fails for a node.
+	// the primary URL fails (or when CrossCheck is enabled).
 	FallbackURLs func() []string
 }
 
@@ -303,6 +321,9 @@ func (m *Manager) scan() {
 		if m.cfg.Skip != nil && m.cfg.Skip(ip) {
 			continue // frozen on the blocklist: no quality spend
 		}
+		if m.cfg.SkipHosting != nil && m.cfg.SkipHosting(ip) {
+			continue // known datacenter/hosting ASN: save external quality quota
+		}
 		if c.healthy && m.Due(ip) {
 			m.enqueue(qualityItem{ip: ip, hash: c.hash})
 		}
@@ -370,18 +391,29 @@ func (m *Manager) waitRateLimit() bool {
 	}
 }
 
-// lookup fetches one IP through its node, trying the primary source first and
-// the configured fallbacks in order, and merges the result into the cache.
+// lookup fetches one IP through its node. When CrossCheck is enabled, it
+// queries each distinct provider family (ippure, ipapi.is, ip-api.com) and
+// merges conservatively so proxy/vpn/tor/abuser/hosting flags are caught even
+// when a single source misses them.
 func (m *Manager) lookup(item qualityItem) {
 	urls := m.lookupURLs()
+	crossCheck := m.cfg.CrossCheck != nil && m.cfg.CrossCheck()
+	var merged *Record
+	seenFamilies := make(map[string]bool)
 	var lastErr error
 	for _, url := range urls {
+		family := detectSource(url)
+		// In cross-check mode, skip redundant backup URLs for a family that
+		// already succeeded (e.g. don't hit both ippure mirrors twice).
+		if crossCheck && seenFamilies[family] {
+			continue
+		}
 		body, err := m.cfg.Fetch(item.hash, url)
 		if err != nil {
 			lastErr = fmt.Errorf("%s: %w", url, err)
 			continue
 		}
-		rec, err := ParseResponse(body, item.ip, m.now().UnixNano())
+		rec, src, err := ParseProviderResponse(url, body, item.ip, m.now().UnixNano())
 		if err != nil {
 			lastErr = fmt.Errorf("%s: %w", url, err)
 			continue
@@ -396,7 +428,15 @@ func (m *Manager) lookup(item qualityItem) {
 				return
 			}
 		}
-		m.apply(item.ip, rec, nil)
+		seenFamilies[src] = true
+		merged = mergeRecords(merged, rec)
+		if !crossCheck {
+			m.apply(item.ip, merged, nil)
+			return
+		}
+	}
+	if merged != nil {
+		m.apply(item.ip, merged, nil)
 		return
 	}
 	if lastErr == nil {
@@ -420,11 +460,27 @@ func (m *Manager) apply(ip netip.Addr, fetched *Record, err error) {
 		next.Reason = err.Error()
 		next.AttemptedAtNs = now
 		if prev.HasData() {
-			next.FraudScore, next.IsBroadcast, next.IsResidential = prev.FraudScore, prev.IsBroadcast, prev.IsResidential
-			next.Status, next.CheckedAtNs = prev.Status, prev.CheckedAtNs
+			cp := *prev
+			cp.IP = ip.String()
+			cp.Reason = err.Error()
+			cp.AttemptedAtNs = now
+			cp.Sources = append([]string(nil), prev.Sources...)
+			next = &cp
 		}
 	default:
-		next.FraudScore, next.IsBroadcast, next.IsResidential = fetched.FraudScore, fetched.IsBroadcast, fetched.IsResidential
+		next.FraudScore = fetched.FraudScore
+		next.IsBroadcast = fetched.IsBroadcast
+		next.IsResidential = fetched.IsResidential
+		next.IsProxy = fetched.IsProxy
+		next.IsVPN = fetched.IsVPN
+		next.IsTor = fetched.IsTor
+		next.IsAbuser = fetched.IsAbuser
+		next.IsMobile = fetched.IsMobile
+		next.ASN = fetched.ASN
+		next.ASNOrg = fetched.ASNOrg
+		next.ISP = fetched.ISP
+		next.Country = fetched.Country
+		next.Sources = append([]string(nil), fetched.Sources...)
 		next.Status = StatusPartial
 		if next.FraudScore != nil && next.IsBroadcast != nil && next.IsResidential != nil {
 			next.Status = StatusSuccess
@@ -464,7 +520,13 @@ func sameData(a, b *Record) bool {
 		}
 		return *x == *y
 	}
-	return eqInt(a.FraudScore, b.FraudScore) && eqBool(a.IsBroadcast, b.IsBroadcast) && eqBool(a.IsResidential, b.IsResidential)
+	return eqInt(a.FraudScore, b.FraudScore) &&
+		eqBool(a.IsBroadcast, b.IsBroadcast) &&
+		eqBool(a.IsResidential, b.IsResidential) &&
+		eqBool(a.IsProxy, b.IsProxy) &&
+		eqBool(a.IsVPN, b.IsVPN) &&
+		eqBool(a.IsTor, b.IsTor) &&
+		eqBool(a.IsAbuser, b.IsAbuser)
 }
 
 // runFlusher periodically writes changed records to the store.
@@ -529,10 +591,13 @@ func ParseResponse(body []byte, ip netip.Addr, nowNs int64) (*Record, error) {
 		return nil, errors.New("invalid_json")
 	}
 	var apiResp struct {
-		IP            string `json:"ip"`
-		FraudScore    *int   `json:"fraudScore"`
-		IsBroadcast   *bool  `json:"isBroadcast"`
-		IsResidential *bool  `json:"isResidential"`
+		IP             string `json:"ip"`
+		FraudScore     *int   `json:"fraudScore"`
+		IsBroadcast    *bool  `json:"isBroadcast"`
+		IsResidential  *bool  `json:"isResidential"`
+		ASN            uint32 `json:"asn"`
+		ASOrganization string `json:"asOrganization"`
+		CountryCode    string `json:"countryCode"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &apiResp); err != nil {
 		return nil, errors.New("invalid_json")
@@ -552,6 +617,9 @@ func ParseResponse(body []byte, ip netip.Addr, nowNs int64) (*Record, error) {
 		FraudScore:    apiResp.FraudScore,
 		IsBroadcast:   apiResp.IsBroadcast,
 		IsResidential: apiResp.IsResidential,
+		ASN:           apiResp.ASN,
+		ASNOrg:        strings.TrimSpace(apiResp.ASOrganization),
+		Country:       strings.ToLower(strings.TrimSpace(apiResp.CountryCode)),
 		CheckedAtNs:   nowNs,
 		AttemptedAtNs: nowNs,
 	}, nil
@@ -572,6 +640,10 @@ type Stats struct {
 	Broadcast     int            `json:"broadcast"`
 	Residential   int            `json:"residential"`
 	Datacenter    int            `json:"datacenter"`
+	ProxyFlagged  int            `json:"proxy_flagged"`
+	VPNFlagged    int            `json:"vpn_flagged"`
+	TorFlagged    int            `json:"tor_flagged"`
+	AbuserFlagged int            `json:"abuser_flagged"`
 	// FailureReasons groups the records whose last lookup failed.
 	FailureReasons map[string]int `json:"failure_reasons"`
 	LastLookupAt   string         `json:"last_lookup_at,omitempty"`
@@ -676,6 +748,18 @@ func (m *Manager) Snapshot(isPoolIP func(netip.Addr) bool) Stats {
 			} else {
 				out.Datacenter++
 			}
+		}
+		if rec.IsProxy != nil && *rec.IsProxy {
+			out.ProxyFlagged++
+		}
+		if rec.IsVPN != nil && *rec.IsVPN {
+			out.VPNFlagged++
+		}
+		if rec.IsTor != nil && *rec.IsTor {
+			out.TorFlagged++
+		}
+		if rec.IsAbuser != nil && *rec.IsAbuser {
+			out.AbuserFlagged++
 		}
 		return true
 	})

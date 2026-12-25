@@ -45,8 +45,9 @@ type GlobalNodePool struct {
 	onNodeLatencyChanged func(hash node.Hash, domain string) // fired on latency upserts and evictions
 	onNodeModeChanged    func(hash node.Hash)
 	onRelayAvailable     func()
-	onRelaySuspect       func(node.Hash)
-	relayViews           *xsync.Map[relayKey, *relaySet]
+	onRelaySuspect         func(node.Hash)
+	onPlatformNodeDisabled func(platformID string, hash node.Hash, statusCode int, atNs int64)
+	relayViews             *xsync.Map[relayKey, *relaySet]
 	relayMembership      *xsync.Map[node.Hash, []relayKey]
 
 	// Health config
@@ -627,4 +628,64 @@ func (p *GlobalNodePool) isAuthorityDomain(domain string) bool {
 		}
 	}
 	return false
+}
+
+// SetOnPlatformNodeDisabled registers a persistence callback invoked when an
+// upstream HTTP status code automatically disables a node on one platform.
+func (p *GlobalNodePool) SetOnPlatformNodeDisabled(fn func(platformID string, hash node.Hash, statusCode int, atNs int64)) {
+	p.platMu.Lock()
+	p.onPlatformNodeDisabled = fn
+	p.platMu.Unlock()
+}
+
+// ObserveUpstreamStatus implements proxy.StatusCodeObserver. If the platform
+// configures disable_on_status_codes matching statusCode, the node is disabled
+// on that platform only (global health and other platforms stay unaffected).
+func (p *GlobalNodePool) ObserveUpstreamStatus(platformID string, hash node.Hash, statusCode int) {
+	if platformID == "" || hash.IsZero() {
+		return
+	}
+	p.platMu.RLock()
+	plat := p.platformByID[platformID]
+	cb := p.onPlatformNodeDisabled
+	p.platMu.RUnlock()
+	if plat == nil || !plat.ShouldDisableOnStatus(statusCode) {
+		return
+	}
+	nowNs := time.Now().UnixNano()
+	if plat.DisableNode(hash, statusCode, nowNs) && cb != nil {
+		cb(platformID, hash, statusCode, nowNs)
+	}
+}
+
+// IsActiveProbeDisabled reports whether every enabled subscription holding the
+// node has active_probe_disabled turned on.
+func (p *GlobalNodePool) IsActiveProbeDisabled(hash node.Hash, entry *node.NodeEntry) bool {
+	if p == nil || entry == nil || p.subLookup == nil {
+		return false
+	}
+	subIDs := entry.SubscriptionIDs()
+	if len(subIDs) == 0 {
+		return false
+	}
+	hasEnabled := false
+	for _, subID := range subIDs {
+		sub := p.subLookup(subID)
+		if sub == nil || !sub.Enabled() {
+			continue
+		}
+		mn := sub.ManagedNodes()
+		if mn == nil {
+			continue
+		}
+		nodeState, ok := mn.LoadNode(hash)
+		if !ok || nodeState.Evicted {
+			continue
+		}
+		hasEnabled = true
+		if !sub.ActiveProbeDisabled() {
+			return false
+		}
+	}
+	return hasEnabled
 }

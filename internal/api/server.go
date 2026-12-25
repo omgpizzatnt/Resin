@@ -160,6 +160,9 @@ func NewServerWithAddress(
 		authed.Handle("GET /api/v1/ip-blocklist", HandleListIPBlocklist(cp))
 		authed.Handle("POST /api/v1/ip-blocklist:bulk", HandleBlockIPs(cp))
 		authed.Handle("POST /api/v1/ip-blocklist:unblock", HandleUnblockIPs(cp))
+		authed.Handle("GET /api/v1/platforms/{id}/disabled-nodes", HandleListPlatformDisabledNodes(cp))
+		authed.Handle("DELETE /api/v1/platforms/{id}/disabled-nodes/{hash}", HandleEnablePlatformDisabledNode(cp))
+		authed.Handle("GET /api/v1/probe-savings", HandleProbeSavings(cp))
 	}
 
 	limitedAuthed := RequestBodyLimitMiddleware(apiMaxBodyBytes, authed)

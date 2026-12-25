@@ -60,17 +60,68 @@ func encodeIPQualityFilterJSON(f model.IPQualityFilter) (string, error) {
 	return string(data), nil
 }
 
+func encodeUint32SliceJSON(values []uint32) (string, error) {
+	if values == nil {
+		values = []uint32{}
+	}
+	data, err := json.Marshal(values)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func decodeUint32SliceJSON(raw string) ([]uint32, error) {
+	var out []uint32
+	if strings.TrimSpace(raw) == "" {
+		return []uint32{}, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []uint32{}
+	}
+	return out, nil
+}
+
+func encodeIntSliceJSON(values []int) (string, error) {
+	if values == nil {
+		values = []int{}
+	}
+	data, err := json.Marshal(values)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func decodeIntSliceJSON(raw string) ([]int, error) {
+	var out []int
+	if strings.TrimSpace(raw) == "" {
+		return []int{}, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []int{}
+	}
+	return out, nil
+}
+
 // scanPlatform reads one platform row, including its JSON-encoded filters.
 func scanPlatform(row interface{ Scan(dest ...any) error }, p *model.Platform) error {
-	var regexFiltersJSON, regionFiltersJSON, ipQualityFilterJSON string
-	var passiveCircuitBreakerDisabled int
+	var regexFiltersJSON, regionFiltersJSON, ipQualityFilterJSON, asnExcludesJSON, disableStatusJSON string
+	var passiveCircuitBreakerDisabled, excludeHosting int
 	if err := row.Scan(&p.ID, &p.Name, &p.StickyTTLNs, &regexFiltersJSON,
 		&regionFiltersJSON, &p.ReverseProxyMissAction, &p.ReverseProxyEmptyAccountBehavior,
 		&p.ReverseProxyFixedAccountHeader, &p.AllocationPolicy, &passiveCircuitBreakerDisabled,
-		&ipQualityFilterJSON, &p.UpdatedAtNs); err != nil {
+		&ipQualityFilterJSON, &excludeHosting, &asnExcludesJSON, &disableStatusJSON, &p.UpdatedAtNs); err != nil {
 		return err
 	}
 	p.PassiveCircuitBreakerDisabled = passiveCircuitBreakerDisabled != 0
+	p.ExcludeHosting = excludeHosting != 0
 	regexFilters, err := decodeStringSliceJSON(regexFiltersJSON)
 	if err != nil {
 		return fmt.Errorf("decode platform %s regex_filters_json: %w", p.ID, err)
@@ -86,6 +137,16 @@ func scanPlatform(row interface{ Scan(dest ...any) error }, p *model.Platform) e
 		return fmt.Errorf("decode platform %s %w", p.ID, err)
 	}
 	p.IPQualityFilter = platform.NormalizeIPQualityFilter(p.IPQualityFilter)
+	asnExcludes, err := decodeUint32SliceJSON(asnExcludesJSON)
+	if err != nil {
+		return fmt.Errorf("decode platform %s asn_excludes_json: %w", p.ID, err)
+	}
+	disableCodes, err := decodeIntSliceJSON(disableStatusJSON)
+	if err != nil {
+		return fmt.Errorf("decode platform %s disable_on_status_codes_json: %w", p.ID, err)
+	}
+	p.ASNExcludes = platform.NormalizeASNExcludes(asnExcludes)
+	p.DisableOnStatusCodes = platform.NormalizeDisableOnStatusCodes(disableCodes)
 	p.RegexFilters = regexFilters
 	p.RegionFilters = regionFilters
 	return nil
@@ -193,6 +254,22 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 	if err != nil {
 		return fmt.Errorf("encode platform %s ip_quality_filter: %w", p.ID, err)
 	}
+	if err := platform.ValidateASNExcludes(p.ASNExcludes); err != nil {
+		return err
+	}
+	p.ASNExcludes = platform.NormalizeASNExcludes(p.ASNExcludes)
+	asnExcludesJSON, err := encodeUint32SliceJSON(p.ASNExcludes)
+	if err != nil {
+		return fmt.Errorf("encode platform %s asn_excludes: %w", p.ID, err)
+	}
+	if err := platform.ValidateDisableOnStatusCodes(p.DisableOnStatusCodes); err != nil {
+		return err
+	}
+	p.DisableOnStatusCodes = platform.NormalizeDisableOnStatusCodes(p.DisableOnStatusCodes)
+	disableStatusJSON, err := encodeIntSliceJSON(p.DisableOnStatusCodes)
+	if err != nil {
+		return fmt.Errorf("encode platform %s disable_on_status_codes: %w", p.ID, err)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -201,8 +278,9 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 		INSERT INTO platforms (id, name, sticky_ttl_ns, regex_filters_json, region_filters_json,
 		                       reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
 		                       reverse_proxy_fixed_account_header, allocation_policy,
-		                       passive_circuit_breaker_disabled, ip_quality_filter_json, updated_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                       passive_circuit_breaker_disabled, ip_quality_filter_json,
+		                       exclude_hosting, asn_excludes_json, disable_on_status_codes_json, updated_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name                     = excluded.name,
 			sticky_ttl_ns            = excluded.sticky_ttl_ns,
@@ -214,10 +292,14 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 			allocation_policy        = excluded.allocation_policy,
 			passive_circuit_breaker_disabled = excluded.passive_circuit_breaker_disabled,
 			ip_quality_filter_json   = excluded.ip_quality_filter_json,
+			exclude_hosting          = excluded.exclude_hosting,
+			asn_excludes_json        = excluded.asn_excludes_json,
+			disable_on_status_codes_json = excluded.disable_on_status_codes_json,
 			updated_at_ns            = excluded.updated_at_ns
 		`, p.ID, p.Name, p.StickyTTLNs, regexFiltersJSON, regionFiltersJSON,
 		p.ReverseProxyMissAction, p.ReverseProxyEmptyAccountBehavior, p.ReverseProxyFixedAccountHeader,
-		p.AllocationPolicy, p.PassiveCircuitBreakerDisabled, ipQualityFilterJSON, p.UpdatedAtNs)
+		p.AllocationPolicy, p.PassiveCircuitBreakerDisabled, ipQualityFilterJSON,
+		p.ExcludeHosting, asnExcludesJSON, disableStatusJSON, p.UpdatedAtNs)
 	if err != nil {
 		if isSQLiteUniqueConstraint(err) {
 			return fmt.Errorf("%w: platform name already exists", ErrConflict)
@@ -273,7 +355,8 @@ func (r *StateRepo) GetPlatform(id string) (*model.Platform, error) {
 	row := r.db.QueryRow(`SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json,
 		reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
 		reverse_proxy_fixed_account_header, allocation_policy,
-		passive_circuit_breaker_disabled, ip_quality_filter_json, updated_at_ns
+		passive_circuit_breaker_disabled, ip_quality_filter_json,
+		exclude_hosting, asn_excludes_json, disable_on_status_codes_json, updated_at_ns
 		FROM platforms WHERE id = ?`, id)
 
 	var p model.Platform
@@ -288,7 +371,7 @@ func (r *StateRepo) GetPlatform(id string) (*model.Platform, error) {
 
 // ListPlatforms returns all platforms.
 func (r *StateRepo) ListPlatforms() ([]model.Platform, error) {
-	rows, err := r.db.Query("SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, ip_quality_filter_json, updated_at_ns FROM platforms")
+	rows, err := r.db.Query("SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, ip_quality_filter_json, exclude_hosting, asn_excludes_json, disable_on_status_codes_json, updated_at_ns FROM platforms")
 	if err != nil {
 		return nil, err
 	}
@@ -324,14 +407,25 @@ func (r *StateRepo) UpsertSubscription(s model.Subscription) error {
 	if s.SourceType != "remote" && s.SourceType != "local" {
 		return fmt.Errorf("source_type: must be remote or local, got %q", s.SourceType)
 	}
+	switch s.DedupMode {
+	case "":
+		s.DedupMode = model.DedupModeNone
+	case model.DedupModeNone, model.DedupModeStrictEndpoint, model.DedupModeEndpoint:
+	default:
+		return fmt.Errorf("dedup_mode: invalid value %q", s.DedupMode)
+	}
+	if s.DedupMaxPerEndpoint <= 0 {
+		s.DedupMaxPerEndpoint = 1
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	_, err := r.db.Exec(`
 			INSERT INTO subscriptions (id, name, source_type, url, content, update_interval_ns, enabled,
-			                           ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                           ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled,
+			                           dedup_mode, dedup_max_per_endpoint, active_probe_disabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				name               = excluded.name,
 				source_type        = excluded.source_type,
@@ -344,10 +438,14 @@ func (r *StateRepo) UpsertSubscription(s model.Subscription) error {
 				chain_proxy = excluded.chain_proxy,
 				chain_relay = excluded.chain_relay,
 				default_routing_disabled = excluded.default_routing_disabled,
+				dedup_mode = excluded.dedup_mode,
+				dedup_max_per_endpoint = excluded.dedup_max_per_endpoint,
+				active_probe_disabled = excluded.active_probe_disabled,
 				ephemeral_node_evict_delay_ns = excluded.ephemeral_node_evict_delay_ns,
 				updated_at_ns      = excluded.updated_at_ns
 		`, s.ID, s.Name, s.SourceType, s.URL, s.Content, s.UpdateIntervalNs, s.Enabled,
-		s.Ephemeral, s.IncrementalAliveNodes, s.EphemeralNodeEvictDelayNs, s.CreatedAtNs, s.UpdatedAtNs, s.ChainProxy, s.ChainRelay, s.DefaultRoutingDisabled)
+		s.Ephemeral, s.IncrementalAliveNodes, s.EphemeralNodeEvictDelayNs, s.CreatedAtNs, s.UpdatedAtNs, s.ChainProxy, s.ChainRelay, s.DefaultRoutingDisabled,
+		s.DedupMode, s.DedupMaxPerEndpoint, s.ActiveProbeDisabled)
 	return err
 }
 
@@ -370,7 +468,8 @@ func (r *StateRepo) DeleteSubscription(id string) error {
 // ListSubscriptions returns all subscriptions.
 func (r *StateRepo) ListSubscriptions() ([]model.Subscription, error) {
 	rows, err := r.db.Query(`SELECT id, name, source_type, url, content, update_interval_ns, enabled,
-		ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled FROM subscriptions`)
+		ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled,
+		dedup_mode, dedup_max_per_endpoint, active_probe_disabled FROM subscriptions`)
 	if err != nil {
 		return nil, err
 	}
@@ -380,11 +479,18 @@ func (r *StateRepo) ListSubscriptions() ([]model.Subscription, error) {
 	for rows.Next() {
 		var s model.Subscription
 		if err := rows.Scan(&s.ID, &s.Name, &s.SourceType, &s.URL, &s.Content, &s.UpdateIntervalNs, &s.Enabled,
-			&s.Ephemeral, &s.IncrementalAliveNodes, &s.EphemeralNodeEvictDelayNs, &s.CreatedAtNs, &s.UpdatedAtNs, &s.ChainProxy, &s.ChainRelay, &s.DefaultRoutingDisabled); err != nil {
+			&s.Ephemeral, &s.IncrementalAliveNodes, &s.EphemeralNodeEvictDelayNs, &s.CreatedAtNs, &s.UpdatedAtNs, &s.ChainProxy, &s.ChainRelay, &s.DefaultRoutingDisabled,
+			&s.DedupMode, &s.DedupMaxPerEndpoint, &s.ActiveProbeDisabled); err != nil {
 			return nil, err
 		}
 		if s.SourceType == "" {
 			s.SourceType = "remote"
+		}
+		if s.DedupMode == "" {
+			s.DedupMode = model.DedupModeNone
+		}
+		if s.DedupMaxPerEndpoint <= 0 {
+			s.DedupMaxPerEndpoint = 1
 		}
 		result = append(result, s)
 	}

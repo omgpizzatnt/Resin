@@ -17,6 +17,9 @@ export type NodeSummary = {
   circuit_open_since?: string;
   failure_count: number;
   egress_ip?: string;
+  egress_asn?: number;
+  egress_asn_org?: string;
+  egress_is_hosting?: boolean;
   reference_latency_ms?: number;
   region?: string;
   last_egress_update?: string;
@@ -26,6 +29,12 @@ export type NodeSummary = {
   fraud_score?: number;
   is_broadcast?: boolean;
   is_residential?: boolean;
+  is_proxy?: boolean;
+  is_vpn?: boolean;
+  is_tor?: boolean;
+  is_abuser?: boolean;
+  is_mobile?: boolean;
+  quality_sources?: string[];
   ip_quality_status?: string;
   ip_quality_checked_at?: string;
   ip_quality_failure_reason?: string;

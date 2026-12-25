@@ -31,6 +31,8 @@ type EnvConfig struct {
 	MaxLatencyTableEntries                          int
 	ProbeConcurrency                                int
 	GeoIPUpdateSchedule                             string
+	ASNDBPath                                       string
+	HostingASN                                      string
 	DefaultPlatformStickyTTL                        time.Duration
 	DefaultPlatformRegexFilters                     []string
 	DefaultPlatformRegionFilters                    []string
@@ -100,6 +102,8 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	cfg.MaxLatencyTableEntries = envInt("RESIN_MAX_LATENCY_TABLE_ENTRIES", 12, &errs)
 	cfg.ProbeConcurrency = envInt("RESIN_PROBE_CONCURRENCY", 1000, &errs)
 	cfg.GeoIPUpdateSchedule = envStr("RESIN_GEOIP_UPDATE_SCHEDULE", "0 7 * * *")
+	cfg.ASNDBPath = strings.TrimSpace(envStr("RESIN_ASN_DB_PATH", ""))
+	cfg.HostingASN = strings.TrimSpace(envStr("RESIN_HOSTING_ASN", ""))
 	cfg.DefaultPlatformStickyTTL = envDuration("RESIN_DEFAULT_PLATFORM_STICKY_TTL", 7*24*time.Hour, &errs)
 	cfg.DefaultPlatformRegexFilters = envStringSlice("RESIN_DEFAULT_PLATFORM_REGEX_FILTERS", []string{}, &errs)
 	cfg.DefaultPlatformRegionFilters = envStringSlice("RESIN_DEFAULT_PLATFORM_REGION_FILTERS", []string{}, &errs)

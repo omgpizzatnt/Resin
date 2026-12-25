@@ -93,11 +93,15 @@ var runtimeConfigAllowedFields = map[string]bool{
 	"ip_quality_enabled":                       true,
 	"ip_quality_url":                           true,
 	"ip_quality_fallback_urls":                 true,
+	"ip_quality_cross_check":                   true,
+	"ip_quality_skip_hosting":                  true,
 	"ip_quality_ttl":                           true,
 	"ip_quality_fail_backoff":                  true,
 	"ip_quality_concurrency":                   true,
 	"ip_quality_qps":                           true,
 	"ip_quality_timeout":                       true,
+	"egress_probe_leaders_per_ip":              true,
+	"probe_max_rps":                            true,
 	"p2c_latency_window":                       true,
 	"latency_decay_window":                     true,
 	"cache_flush_interval":                     true,
@@ -115,6 +119,9 @@ var platformPatchAllowedFields = map[string]bool{
 	"allocation_policy":                    true,
 	"passive_circuit_breaker_disabled":     true,
 	"ip_quality_filter":                    true,
+	"exclude_hosting":                      true,
+	"asn_excludes":                         true,
+	"disable_on_status_codes":              true,
 }
 
 var subscriptionPatchAllowedFields = map[string]bool{
@@ -128,6 +135,9 @@ var subscriptionPatchAllowedFields = map[string]bool{
 	"enabled":                    true,
 	"ephemeral":                  true,
 	"incremental_alive_nodes":    true,
+	"dedup_mode":                 true,
+	"dedup_max_per_endpoint":     true,
+	"active_probe_disabled":      true,
 	"ephemeral_node_evict_delay": true,
 }
 
@@ -257,6 +267,12 @@ func validateRuntimeConfig(cfg *config.RuntimeConfig) *ServiceError {
 	}
 	if cfg.IPQualityFailBackoff < 0 {
 		return invalidArg("ip_quality_fail_backoff: must be non-negative")
+	}
+	if cfg.EgressProbeLeadersPerIP < 0 {
+		return invalidArg("egress_probe_leaders_per_ip: must be non-negative")
+	}
+	if cfg.ProbeMaxRPS < 0 {
+		return invalidArg("probe_max_rps: must be non-negative")
 	}
 	if cfg.IPQualityConcurrency < 1 {
 		return invalidArg("ip_quality_concurrency: must be >= 1")

@@ -97,6 +97,10 @@ func (p *Platform) IPQualityRank(entry *node.NodeEntry) int {
 	if rec.IsResidential != nil && !*rec.IsResidential {
 		rank += 2
 	}
+	if (rec.IsProxy != nil && *rec.IsProxy) || (rec.IsVPN != nil && *rec.IsVPN) ||
+		(rec.IsTor != nil && *rec.IsTor) || (rec.IsAbuser != nil && *rec.IsAbuser) {
+		rank += 2
+	}
 	return rank
 }
 
@@ -127,6 +131,42 @@ func MatchIPQualityFilter(f model.IPQualityFilter, rec *quality.Record) bool {
 			return f.AllowUnknown
 		}
 		if *rec.IsResidential != (f.Residential == model.IPQualityResidential) {
+			return false
+		}
+	}
+	if f.BlockProxy {
+		if rec == nil || rec.IsProxy == nil {
+			if !f.AllowUnknown {
+				return false
+			}
+		} else if *rec.IsProxy {
+			return false
+		}
+	}
+	if f.BlockVPN {
+		if rec == nil || rec.IsVPN == nil {
+			if !f.AllowUnknown {
+				return false
+			}
+		} else if *rec.IsVPN {
+			return false
+		}
+	}
+	if f.BlockTor {
+		if rec == nil || rec.IsTor == nil {
+			if !f.AllowUnknown {
+				return false
+			}
+		} else if *rec.IsTor {
+			return false
+		}
+	}
+	if f.BlockAbuser {
+		if rec == nil || rec.IsAbuser == nil {
+			if !f.AllowUnknown {
+				return false
+			}
+		} else if *rec.IsAbuser {
 			return false
 		}
 	}

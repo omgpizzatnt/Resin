@@ -99,8 +99,79 @@ export function IPQualityFilterFields({ form, idPrefix }: Props) {
               {t("放行未检测、检测失败或数据不全的出口 IP。")}
             </p>
           </div>
+
+          <div className="field-group" style={{ gridColumn: "1 / -1" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10 }}>
+              <div className="subscription-switch-item">
+                <label className="subscription-switch-label" htmlFor={`${idPrefix}-ip-quality-block-proxy`}>
+                  <span>{t("禁用代理标记")}</span>
+                </label>
+                <Switch id={`${idPrefix}-ip-quality-block-proxy`} {...form.register("ip_quality_block_proxy")} />
+              </div>
+              <div className="subscription-switch-item">
+                <label className="subscription-switch-label" htmlFor={`${idPrefix}-ip-quality-block-vpn`}>
+                  <span>{t("禁用 VPN 标记")}</span>
+                </label>
+                <Switch id={`${idPrefix}-ip-quality-block-vpn`} {...form.register("ip_quality_block_vpn")} />
+              </div>
+              <div className="subscription-switch-item">
+                <label className="subscription-switch-label" htmlFor={`${idPrefix}-ip-quality-block-tor`}>
+                  <span>{t("禁用 Tor 标记")}</span>
+                </label>
+                <Switch id={`${idPrefix}-ip-quality-block-tor`} {...form.register("ip_quality_block_tor")} />
+              </div>
+              <div className="subscription-switch-item">
+                <label className="subscription-switch-label" htmlFor={`${idPrefix}-ip-quality-block-abuser`}>
+                  <span>{t("禁用滥用标记")}</span>
+                </label>
+                <Switch id={`${idPrefix}-ip-quality-block-abuser`} {...form.register("ip_quality_block_abuser")} />
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
+
+      <div
+        className="account-headers-collapse account-headers-collapse-open"
+        style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginTop: 10 }}
+      >
+        <div className="field-group" style={{ alignSelf: "end" }}>
+          <div className="subscription-switch-item">
+            <label className="subscription-switch-label" htmlFor={`${idPrefix}-exclude-hosting`}>
+              <span>{t("离线排除机房 ASN")}</span>
+            </label>
+            <Switch id={`${idPrefix}-exclude-hosting`} {...form.register("exclude_hosting")} />
+          </div>
+          <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+            {t("基于本地 GeoLite2-ASN 与云厂名单排除机房出口。")}
+          </p>
+        </div>
+
+        <div className="field-group">
+          <label className="field-label" htmlFor={`${idPrefix}-asn-excludes`}>
+            {t("排除 ASN 列表")}
+          </label>
+          <Input
+            id={`${idPrefix}-asn-excludes`}
+            placeholder={t("例如 16509, 24940")}
+            {...form.register("asn_excludes_text")}
+          />
+        </div>
+
+        <div className="field-group">
+          <label className="field-label" htmlFor={`${idPrefix}-disable-status-codes`}>
+            {t("上游状态码自动禁用")}
+          </label>
+          <Input
+            id={`${idPrefix}-disable-status-codes`}
+            placeholder={t("例如 403, 429")}
+            {...form.register("disable_on_status_codes_text")}
+          />
+          <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+            {t("仅在当前平台禁用命中状态码的节点，不影响其他平台。")}
+          </p>
+        </div>
+      </div>
     </div>
   );
 }

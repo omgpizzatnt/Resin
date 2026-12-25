@@ -127,8 +127,11 @@ type Subscription struct {
 	defaultRoutingDisabled bool
 	ephemeral              bool
 	incrementalAliveNodes  bool
-	chainProxy             bool
-	chainRelay             bool
+	chainProxy                bool
+	chainRelay                bool
+	dedupMode                 string
+	dedupMaxPerEndpoint       int
+	activeProbeDisabled       bool
 	// ephemeralNodeEvictDelayNs is the per-subscription eviction delay for
 	// circuit-broken nodes when Ephemeral is enabled.
 	ephemeralNodeEvictDelayNs int64
@@ -139,9 +142,10 @@ type Subscription struct {
 
 	// Runtime-only fields (NOT persisted). Atomic for lock-free reads
 	// from the scheduler's due-check loop.
-	LastCheckedNs atomic.Int64
-	LastUpdatedNs atomic.Int64
-	LastError     atomic.Pointer[string]
+	LastCheckedNs           atomic.Int64
+	LastUpdatedNs           atomic.Int64
+	LastRefreshDedupDropped atomic.Int64
+	LastError               atomic.Pointer[string]
 
 	// Scheduler sequencing for stale-attempt guards.
 	attemptSeq     atomic.Int64
@@ -152,7 +156,7 @@ type Subscription struct {
 	managedNodes atomic.Pointer[ManagedNodes]
 
 	// configVersion is incremented whenever refresh-input-related config changes
-	// (URL/source/content/update-interval). Scheduler uses it for stale-guard.
+	// (URL/source/content/update-interval/dedup). Scheduler uses it for stale-guard.
 	configVersion atomic.Int64
 }
 
@@ -211,6 +215,53 @@ func (s *Subscription) SetChainConfig(proxy, relay bool) {
 	}
 	s.mu.Lock()
 	s.chainProxy, s.chainRelay = proxy, relay
+	s.mu.Unlock()
+}
+
+// DedupMode returns the endpoint deduplication mode ("none", "strict_endpoint", or "endpoint").
+func (s *Subscription) DedupMode() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return NormalizeDedupMode(s.dedupMode)
+}
+
+// DedupMaxPerEndpoint returns how many nodes per endpoint fingerprint are retained (min 1).
+func (s *Subscription) DedupMaxPerEndpoint() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.dedupMaxPerEndpoint <= 0 {
+		return 1
+	}
+	return s.dedupMaxPerEndpoint
+}
+
+// SetDedupConfig updates endpoint deduplication settings and bumps configVersion if changed.
+func (s *Subscription) SetDedupConfig(mode string, maxPerEndpoint int) {
+	normMode := NormalizeDedupMode(mode)
+	if maxPerEndpoint <= 0 {
+		maxPerEndpoint = 1
+	}
+	s.mu.Lock()
+	changed := NormalizeDedupMode(s.dedupMode) != normMode || s.dedupMaxPerEndpoint != maxPerEndpoint
+	s.dedupMode = normMode
+	s.dedupMaxPerEndpoint = maxPerEndpoint
+	if changed {
+		s.configVersion.Add(1)
+	}
+	s.mu.Unlock()
+}
+
+// ActiveProbeDisabled reports whether periodic active probing is disabled for this subscription.
+func (s *Subscription) ActiveProbeDisabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.activeProbeDisabled
+}
+
+// SetActiveProbeDisabled updates the per-subscription active probe opt-out flag.
+func (s *Subscription) SetActiveProbeDisabled(disabled bool) {
+	s.mu.Lock()
+	s.activeProbeDisabled = disabled
 	s.mu.Unlock()
 }
 

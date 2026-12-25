@@ -60,6 +60,9 @@ const subscriptionCreateSchema = z.object({
   ephemeral: z.boolean(),
   incremental_alive_nodes: z.boolean(),
   default_routing_disabled: z.boolean(),
+  dedup_mode: z.enum(["none", "strict_endpoint", "endpoint"]),
+  dedup_max_per_endpoint: z.string().trim().optional(),
+  active_probe_disabled: z.boolean(),
   chain_mode: z.enum(["off", "relay", "landing"]),
 }).superRefine((value, ctx) => {
   const url = value.url.trim();
@@ -164,6 +167,9 @@ function subscriptionToEditForm(subscription: Subscription): SubscriptionEditFor
     ephemeral: subscription.ephemeral,
     incremental_alive_nodes: subscription.incremental_alive_nodes,
     default_routing_disabled: subscription.default_routing_disabled,
+    dedup_mode: subscription.dedup_mode ?? "none",
+    dedup_max_per_endpoint: String(subscription.dedup_max_per_endpoint ?? 1),
+    active_probe_disabled: Boolean(subscription.active_probe_disabled),
     chain_mode: subscriptionChainMode(subscription),
   };
 }
@@ -259,6 +265,9 @@ export function SubscriptionPage() {
       ephemeral: false,
       incremental_alive_nodes: false,
       default_routing_disabled: false,
+      dedup_mode: "none",
+      dedup_max_per_endpoint: "1",
+      active_probe_disabled: false,
       chain_mode: "off",
     },
   });
@@ -279,6 +288,9 @@ export function SubscriptionPage() {
       ephemeral: false,
       incremental_alive_nodes: false,
       default_routing_disabled: false,
+      dedup_mode: "none",
+      dedup_max_per_endpoint: "1",
+      active_probe_disabled: false,
       chain_mode: "off",
     },
   });
@@ -350,6 +362,9 @@ export function SubscriptionPage() {
         ephemeral: false,
         incremental_alive_nodes: false,
         default_routing_disabled: false,
+        dedup_mode: "none",
+        dedup_max_per_endpoint: "1",
+        active_probe_disabled: false,
         chain_mode: "off",
       });
       showToast("success", t("订阅 {{name}} 创建成功", { name: created.name }));
@@ -373,6 +388,9 @@ export function SubscriptionPage() {
         ephemeral: formData.ephemeral,
         incremental_alive_nodes: formData.incremental_alive_nodes,
         default_routing_disabled: formData.default_routing_disabled,
+        dedup_mode: formData.dedup_mode,
+        dedup_max_per_endpoint: Math.min(10, Math.max(1, Number(formData.dedup_max_per_endpoint || 1) || 1)),
+        active_probe_disabled: formData.active_probe_disabled,
         chain_proxy: formData.chain_mode === "landing",
         chain_relay: formData.chain_mode === "relay",
         ...(formData.source_type === "remote"
@@ -527,6 +545,9 @@ export function SubscriptionPage() {
       ephemeral: values.ephemeral,
       incremental_alive_nodes: values.incremental_alive_nodes,
       default_routing_disabled: values.default_routing_disabled,
+      dedup_mode: values.dedup_mode,
+      dedup_max_per_endpoint: Math.min(10, Math.max(1, Number(values.dedup_max_per_endpoint || 1) || 1)),
+      active_probe_disabled: values.active_probe_disabled,
       chain_proxy: values.chain_mode === "landing",
       chain_relay: values.chain_mode === "relay",
       ...(values.source_type === "remote"
@@ -1075,6 +1096,36 @@ export function SubscriptionPage() {
                       <Switch id="edit-sub-default-routing-disabled" {...editForm.register("default_routing_disabled")} />
                     </div>
 
+                    <div className="subscription-switch-item">
+                      <label className="subscription-switch-label" htmlFor="edit-sub-active-probe-disabled">
+                        <span>{t("禁用周期主动探测")}</span>
+                      </label>
+                      <Switch id="edit-sub-active-probe-disabled" {...editForm.register("active_probe_disabled")} />
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="edit-sub-dedup-mode">
+                        <span>{t("端点指纹去重（防伪装参数充数）")}</span>
+                      </label>
+                      <Select id="edit-sub-dedup-mode" {...editForm.register("dedup_mode")}>
+                        <option value="none">{t("关闭（仅完全相同节点去重）")}</option>
+                        <option value="strict_endpoint">{t("严格端点（忽略 SNI/Host/ALPN/uTLS 等伪装参数）")}</option>
+                        <option value="endpoint">{t("宽松端点（同协议+地址+端口+认证折叠）")}</option>
+                      </Select>
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="edit-sub-dedup-max">
+                        <span>{t("每端点最多保留节点数")}</span>
+                      </label>
+                      <Input
+                        id="edit-sub-dedup-max"
+                        inputMode="numeric"
+                        placeholder="1"
+                        {...editForm.register("dedup_max_per_endpoint")}
+                      />
+                    </div>
+
                     <div className="field-group">
                       <label className="field-label field-label-with-info" htmlFor="edit-sub-chain-mode">
                         <span>{t("链式代理")}</span>
@@ -1337,6 +1388,36 @@ export function SubscriptionPage() {
                     </span>
                   </label>
                   <Switch id="create-sub-default-routing-disabled" {...createForm.register("default_routing_disabled")} />
+                </div>
+
+                <div className="subscription-switch-item">
+                  <label className="subscription-switch-label" htmlFor="create-sub-active-probe-disabled">
+                    <span>{t("禁用周期主动探测")}</span>
+                  </label>
+                  <Switch id="create-sub-active-probe-disabled" {...createForm.register("active_probe_disabled")} />
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="create-sub-dedup-mode">
+                    <span>{t("端点指纹去重（防伪装参数充数）")}</span>
+                  </label>
+                  <Select id="create-sub-dedup-mode" {...createForm.register("dedup_mode")}>
+                    <option value="none">{t("关闭（仅完全相同节点去重）")}</option>
+                    <option value="strict_endpoint">{t("严格端点（忽略 SNI/Host/ALPN/uTLS 等伪装参数）")}</option>
+                    <option value="endpoint">{t("宽松端点（同协议+地址+端口+认证折叠）")}</option>
+                  </Select>
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="create-sub-dedup-max">
+                    <span>{t("每端点最多保留节点数")}</span>
+                  </label>
+                  <Input
+                    id="create-sub-dedup-max"
+                    inputMode="numeric"
+                    placeholder="1"
+                    {...createForm.register("dedup_max_per_endpoint")}
+                  />
                 </div>
 
                 <div className="field-group">

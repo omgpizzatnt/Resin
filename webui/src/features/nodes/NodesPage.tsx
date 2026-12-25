@@ -647,10 +647,20 @@ export function NodesPage() {
                   ? "#f0a01b"
                   : "#e23b3b"
             : undefined;
+        const riskBadges = [
+          node.egress_is_hosting ? t("机房ASN") : null,
+          node.is_proxy ? t("代理") : null,
+          node.is_vpn ? "VPN" : null,
+          node.is_tor ? "Tor" : null,
+          node.is_abuser ? t("滥用") : null,
+        ].filter(Boolean);
         const title = [
           node.fraud_score != null ? `${t("欺诈评分")}: ${node.fraud_score}` : null,
           node.is_broadcast != null ? (node.is_broadcast ? t("广播 IP") : t("原生 IP")) : null,
           node.is_residential != null ? (node.is_residential ? t("住宅 IP") : t("机房 IP")) : null,
+          node.egress_asn ? `AS${node.egress_asn}${node.egress_asn_org ? ` ${node.egress_asn_org}` : ""}` : null,
+          riskBadges.length > 0 ? `${t("风险")}: ${riskBadges.join(", ")}` : null,
+          node.quality_sources?.length ? `${t("来源")}: ${node.quality_sources.join(", ")}` : null,
           node.ip_quality_failure_reason ? `${t("失败原因")}: ${node.ip_quality_failure_reason}` : null,
           node.ip_quality_status === "partial" ? t("数据不全") : null,
         ]
@@ -658,7 +668,7 @@ export function NodesPage() {
           .join(" / ");
         return (
           <div
-            style={{ maxWidth: "160px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            style={{ maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
             title={title}
           >
             {node.fraud_score != null ? (
@@ -668,8 +678,11 @@ export function NodesPage() {
             ) : (
               <span style={{ color: "var(--text-muted)" }}>{t("数据不全")}</span>
             )}
-            {node.is_broadcast != null ? <span> / {node.is_broadcast ? t("原生") : t("广播")}</span> : null}
+            {node.is_broadcast != null ? <span> / {node.is_broadcast ? t("广播") : t("原生")}</span> : null}
             {node.is_residential != null ? <span> / {node.is_residential ? t("住宅") : t("机房")}</span> : null}
+            {riskBadges.length > 0 ? (
+              <span style={{ color: "#e23b3b", fontWeight: 600 }}> / {riskBadges.join("·")}</span>
+            ) : null}
           </div>
         );
       },

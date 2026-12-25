@@ -49,6 +49,9 @@ type NodeEntry struct {
 	CircuitGeneration atomic.Uint64              // advances on each circuit opening; runtime only
 	egressIP          atomic.Pointer[netip.Addr] // nil before first store
 	egressRegion      atomic.Pointer[string]     // lowercase country code from probe trace; nil when unknown
+	egressASN         atomic.Uint32              // 0 when unknown
+	egressASNOrg      atomic.Pointer[string]     // nil when unknown
+	egressIsHosting   atomic.Bool                // true when ASN is in the hosting/cloud set
 	LastEgressUpdate  atomic.Int64               // unix-nano of last successful egress-IP sample
 	// Probe-attempt timestamps (unix-nano). These are updated regardless of
 	// probe success/failure, and are used by probe schedulers.
@@ -325,6 +328,48 @@ func (e *NodeEntry) SetEgressRegion(region string) {
 		return
 	}
 	e.egressRegion.Store(&region)
+}
+
+// GetEgressASN returns the node's autonomous system number (0 when unknown).
+func (e *NodeEntry) GetEgressASN() uint32 {
+	if e == nil {
+		return 0
+	}
+	return e.egressASN.Load()
+}
+
+// GetEgressASNOrg returns the node's autonomous system organization ("" when unknown).
+func (e *NodeEntry) GetEgressASNOrg() string {
+	if e == nil {
+		return ""
+	}
+	if ptr := e.egressASNOrg.Load(); ptr != nil {
+		return *ptr
+	}
+	return ""
+}
+
+// IsEgressHosting reports whether the node's egress ASN is classified as hosting/cloud.
+func (e *NodeEntry) IsEgressHosting() bool {
+	if e == nil {
+		return false
+	}
+	return e.egressIsHosting.Load()
+}
+
+// SetEgressASN stores the node's ASN classification derived from its egress IP.
+func (e *NodeEntry) SetEgressASN(num uint32, org string, isHosting bool) {
+	if e == nil {
+		return
+	}
+	e.egressASN.Store(num)
+	org = strings.TrimSpace(org)
+	if org == "" {
+		e.egressASNOrg.Store(nil)
+	} else {
+		e.egressASNOrg.Store(&org)
+	}
+	e.egressIsHosting.Store(isHosting)
 }
 
 // GetRegion resolves a node region using explicit probe metadata first,

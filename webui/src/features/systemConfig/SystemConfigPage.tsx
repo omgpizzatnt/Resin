@@ -86,11 +86,15 @@ const FIELD_LABELS: Record<keyof RuntimeConfig, string> = {
   ip_quality_enabled: "启用 IP 质量检测",
   ip_quality_url: "IP 质量检测接口地址",
   ip_quality_fallback_urls: "IP 质量备用数据源",
+  ip_quality_cross_check: "IP 质量多源交叉验证",
+  ip_quality_skip_hosting: "跳过机房 ASN 质量查询",
   ip_quality_ttl: "IP 质量结果有效期",
   ip_quality_fail_backoff: "IP 质量查询失败退避",
   ip_quality_concurrency: "IP 质量查询并发数",
   ip_quality_qps: "IP 质量查询每秒上限",
   ip_quality_timeout: "IP 质量查询超时",
+  egress_probe_leaders_per_ip: "同出口 IP 探测 Leader 数量",
+  probe_max_rps: "全局探测每秒上限",
   latency_authorities: "延迟测试权威域名列表",
   p2c_latency_window: "P2C 延迟衰减窗口",
   latency_decay_window: "历史延迟衰减窗口",
@@ -102,6 +106,10 @@ const ALLOCATION_POLICY_LABELS: Record<string, string> = {
   BALANCED: "均衡",
   PREFER_LOW_LATENCY: "优先低延迟",
   PREFER_IDLE_IP: "优先空闲出口 IP",
+  PREFER_UNUSED_IP: "优先未分配出口 IP",
+  ROUND_ROBIN_IP: "出口 IP 轮询",
+  RANDOM_IP: "随机独立出口 IP",
+  LEAST_CONNECTIONS: "最少连接",
 };
 
 const MISS_ACTION_LABELS: Record<string, string> = {

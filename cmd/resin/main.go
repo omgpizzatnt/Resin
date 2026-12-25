@@ -269,8 +269,29 @@ func newTopologyRuntime(
 	})
 	log.Println("IP blocklist initialized")
 
-	// IP quality is looked up per egress IP, straight from this host rather than
-	// through the node: the IP is already known, and nodes sharing it share a record.
+	// Optional offline GeoLite2-ASN reader (gracefully degrades if missing).
+	if envCfg.HostingASN != "" {
+		if err := geoip.ExtendHostingASNs(envCfg.HostingASN); err != nil {
+			return nil, fmt.Errorf("RESIN_HOSTING_ASN: %w", err)
+		}
+	}
+	asnReader, err := geoip.OpenASNReader(envCfg.ASNDBPath)
+	if err != nil {
+		return nil, fmt.Errorf("open ASN database %q: %w", envCfg.ASNDBPath, err)
+	}
+	pool.SetOnPlatformNodeDisabled(func(platformID string, hash node.Hash, statusCode int, atNs int64) {
+		if err := engine.UpsertPlatformNodeDisable(state.PlatformNodeDisableRow{
+			PlatformID:   platformID,
+			NodeHash:     hash.Hex(),
+			StatusCode:   statusCode,
+			DisabledAtNs: atNs,
+		}); err != nil {
+			log.Printf("[platform] persist disabled node %s/%s: %v", platformID, hash.Hex(), err)
+		}
+	})
+
+	// IP quality is looked up per egress IP through the node itself; nodes
+	// sharing an egress IP share one cached record.
 	qualityMgr := quality.NewManager(quality.Config{
 		Enabled: func() bool { return runtimeConfigSnapshot(runtimeCfg).IPQualityEnabled },
 		URL:     func() string { return runtimeConfigSnapshot(runtimeCfg).IPQualityURL },
@@ -280,6 +301,13 @@ func newTopologyRuntime(
 		},
 		Concurrency: func() int { return runtimeConfigSnapshot(runtimeCfg).IPQualityConcurrency },
 		QPS:         func() float64 { return runtimeConfigSnapshot(runtimeCfg).IPQualityQPS },
+		CrossCheck:  func() bool { return runtimeConfigSnapshot(runtimeCfg).IPQualityCrossCheck },
+		SkipHosting: func(ip netip.Addr) bool {
+			if !runtimeConfigSnapshot(runtimeCfg).IPQualitySkipHosting {
+				return false
+			}
+			return asnReader.Lookup(ip).IsHosting
+		},
 		FallbackURLs: func() []string {
 			return runtimeConfigSnapshot(runtimeCfg).IPQualityFallbackURLs
 		},
@@ -351,6 +379,20 @@ func newTopologyRuntime(
 		EnsureOutbound: outboundMgr.EnsureNodeOutbound,
 		Pool:           pool,
 		Concurrency:    envCfg.ProbeConcurrency,
+		ASNLookup: func(ip netip.Addr) (uint32, string, bool) {
+			res := asnReader.Lookup(ip)
+			return res.Number, res.Org, res.IsHosting
+		},
+		EgressProbeLeadersPerIP: func() int {
+			return runtimeConfigSnapshot(runtimeCfg).EgressProbeLeadersPerIP
+		},
+		MaxConsecutiveFailures: func() int {
+			return runtimeConfigSnapshot(runtimeCfg).MaxConsecutiveFailures
+		},
+		MaxRPS: func() float64 {
+			return runtimeConfigSnapshot(runtimeCfg).ProbeMaxRPS
+		},
+		IsActiveProbeDisabled: pool.IsActiveProbeDisabled,
 		Fetcher: func(hash node.Hash, url string) (netutil.OutboundHTTPResult, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), envCfg.ProbeTimeout)
 			defer cancel()
@@ -497,6 +539,8 @@ func bootstrapTopology(
 		sub.SetContent(ms.Content)
 		sub.SetIncrementalAliveNodes(ms.IncrementalAliveNodes)
 		sub.SetDefaultRoutingDisabled(ms.DefaultRoutingDisabled)
+		sub.SetDedupConfig(ms.DedupMode, ms.DedupMaxPerEndpoint)
+		sub.SetActiveProbeDisabled(ms.ActiveProbeDisabled)
 		sub.SetChainConfig(ms.ChainProxy, ms.ChainRelay)
 		sub.SetEphemeralNodeEvictDelayNs(ms.EphemeralNodeEvictDelayNs)
 		sub.CreatedAtNs = ms.CreatedAtNs
@@ -525,6 +569,20 @@ func bootstrapTopology(
 			return err
 		}
 		pool.RegisterPlatform(plat)
+	}
+	if disabledRows, err := engine.LoadAllPlatformNodeDisables(); err == nil {
+		for _, row := range disabledRows {
+			if plat, ok := pool.GetPlatform(row.PlatformID); ok && plat != nil {
+				if h, err := node.ParseHex(row.NodeHash); err == nil {
+					plat.DisableNode(h, row.StatusCode, row.DisabledAtNs)
+				}
+			}
+		}
+		if len(disabledRows) > 0 {
+			log.Printf("Restored %d platform-scoped disabled nodes from cache.db", len(disabledRows))
+		}
+	} else {
+		log.Printf("Warning: load platform_node_disables: %v", err)
 	}
 	log.Printf("Loaded %d platforms from state.db", len(dbPlats))
 	return nil
@@ -945,6 +1003,11 @@ func restoreBootstrapNodeDynamics(
 			}
 		}
 		entry.SetEgressRegion(nd.EgressRegion)
+		if nd.EgressASN > 0 {
+			entry.SetEgressASN(nd.EgressASN, nd.EgressASNOrg, geoip.IsHostingASN(nd.EgressASN))
+		} else if nd.EgressIsHosting {
+			entry.SetEgressASN(0, nd.EgressASNOrg, true)
+		}
 		entry.LastEgressUpdate.Store(nd.EgressUpdatedAtNs)
 	}
 	log.Printf("Loaded %d node dynamic states from cache.db", len(dynamics))

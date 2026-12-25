@@ -34,6 +34,10 @@ type SubscriptionResponse struct {
 	IncrementalAliveNodes   bool   `json:"incremental_alive_nodes"`
 	ChainProxy              bool   `json:"chain_proxy"`
 	ChainRelay              bool   `json:"chain_relay"`
+	DedupMode               string `json:"dedup_mode"`
+	DedupMaxPerEndpoint     int    `json:"dedup_max_per_endpoint"`
+	DedupDropped            int64  `json:"dedup_dropped"`
+	ActiveProbeDisabled     bool   `json:"active_probe_disabled"`
 	EphemeralNodeEvictDelay string `json:"ephemeral_node_evict_delay"`
 	Enabled                 bool   `json:"enabled"`
 	DefaultRoutingDisabled  bool   `json:"default_routing_disabled"`
@@ -80,6 +84,10 @@ func (s *ControlPlaneService) subToResponse(sub *subscription.Subscription) Subs
 		IncrementalAliveNodes:   sub.IncrementalAliveNodes(),
 		ChainProxy:              chainProxy,
 		ChainRelay:              chainRelay,
+		DedupMode:               sub.DedupMode(),
+		DedupMaxPerEndpoint:     sub.DedupMaxPerEndpoint(),
+		DedupDropped:            sub.LastRefreshDedupDropped.Load(),
+		ActiveProbeDisabled:     sub.ActiveProbeDisabled(),
 		EphemeralNodeEvictDelay: time.Duration(sub.EphemeralNodeEvictDelayNs()).String(),
 		Enabled:                 sub.Enabled(),
 		DefaultRoutingDisabled:  sub.DefaultRoutingDisabled(),
@@ -134,6 +142,9 @@ type CreateSubscriptionRequest struct {
 	IncrementalAliveNodes   *bool   `json:"incremental_alive_nodes"`
 	ChainProxy              *bool   `json:"chain_proxy"`
 	ChainRelay              *bool   `json:"chain_relay"`
+	DedupMode               *string `json:"dedup_mode"`
+	DedupMaxPerEndpoint     *int    `json:"dedup_max_per_endpoint"`
+	ActiveProbeDisabled     *bool   `json:"active_probe_disabled"`
 	EphemeralNodeEvictDelay *string `json:"ephemeral_node_evict_delay"`
 }
 
@@ -229,6 +240,24 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 	if chainProxy && chainRelay {
 		return nil, invalidArg("chain_proxy and chain_relay are mutually exclusive")
 	}
+	dedupMode := model.DedupModeNone
+	if req.DedupMode != nil {
+		if err := subscription.ValidateDedupMode(*req.DedupMode); err != nil {
+			return nil, invalidArg(err.Error())
+		}
+		dedupMode = subscription.NormalizeDedupMode(*req.DedupMode)
+	}
+	dedupMax := 1
+	if req.DedupMaxPerEndpoint != nil {
+		if *req.DedupMaxPerEndpoint < 1 || *req.DedupMaxPerEndpoint > 10 {
+			return nil, invalidArg("dedup_max_per_endpoint: must be between 1 and 10")
+		}
+		dedupMax = *req.DedupMaxPerEndpoint
+	}
+	activeProbeDisabled := false
+	if req.ActiveProbeDisabled != nil {
+		activeProbeDisabled = *req.ActiveProbeDisabled
+	}
 	ephemeralNodeEvictDelay := defaultSubscriptionEphemeralNodeEvictDelay
 	if req.EphemeralNodeEvictDelay != nil {
 		d, err := time.ParseDuration(*req.EphemeralNodeEvictDelay)
@@ -257,6 +286,9 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 		IncrementalAliveNodes:     incrementalAliveNodes,
 		ChainProxy:                chainProxy,
 		ChainRelay:                chainRelay,
+		DedupMode:                 dedupMode,
+		DedupMaxPerEndpoint:       dedupMax,
+		ActiveProbeDisabled:       activeProbeDisabled,
 		EphemeralNodeEvictDelayNs: int64(ephemeralNodeEvictDelay),
 		CreatedAtNs:               now,
 		UpdatedAtNs:               now,
@@ -271,6 +303,8 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 	sub.SetContent(content)
 	sub.SetIncrementalAliveNodes(incrementalAliveNodes)
 	sub.SetDefaultRoutingDisabled(defaultRoutingDisabled)
+	sub.SetDedupConfig(dedupMode, dedupMax)
+	sub.SetActiveProbeDisabled(activeProbeDisabled)
 	sub.SetChainConfig(chainProxy, chainRelay)
 	sub.SetEphemeralNodeEvictDelayNs(int64(ephemeralNodeEvictDelay))
 	sub.CreatedAtNs = now
@@ -451,6 +485,39 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 		return nil, invalidArg("chain_proxy and chain_relay are mutually exclusive")
 	}
 
+	oldDedupMode := sub.DedupMode()
+	newDedupMode := oldDedupMode
+	if s, ok, err := patch.optionalString("dedup_mode"); err != nil {
+		return nil, err
+	} else if ok {
+		if err := subscription.ValidateDedupMode(s); err != nil {
+			return nil, invalidArg(err.Error())
+		}
+		newDedupMode = subscription.NormalizeDedupMode(s)
+	}
+	oldDedupMax := sub.DedupMaxPerEndpoint()
+	newDedupMax := oldDedupMax
+	if raw, ok := patch["dedup_max_per_endpoint"]; ok {
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil, invalidArg("dedup_max_per_endpoint: must be an integer")
+		}
+		var n int
+		if err := json.Unmarshal(b, &n); err != nil {
+			return nil, invalidArg("dedup_max_per_endpoint: must be an integer")
+		}
+		if n < 1 || n > 10 {
+			return nil, invalidArg("dedup_max_per_endpoint: must be between 1 and 10")
+		}
+		newDedupMax = n
+	}
+	newActiveProbeDisabled := sub.ActiveProbeDisabled()
+	if b, ok, err := patch.optionalBool("active_probe_disabled"); err != nil {
+		return nil, err
+	} else if ok {
+		newActiveProbeDisabled = b
+	}
+
 	newEphemeralNodeEvictDelay := sub.EphemeralNodeEvictDelayNs()
 	if d, ok, err := patch.optionalDurationString("ephemeral_node_evict_delay"); err != nil {
 		return nil, err
@@ -475,6 +542,9 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 		IncrementalAliveNodes:     newIncrementalAliveNodes,
 		ChainProxy:                newChainProxy,
 		ChainRelay:                newChainRelay,
+		DedupMode:                 newDedupMode,
+		DedupMaxPerEndpoint:       newDedupMax,
+		ActiveProbeDisabled:       newActiveProbeDisabled,
 		EphemeralNodeEvictDelayNs: newEphemeralNodeEvictDelay,
 		CreatedAtNs:               sub.CreatedAtNs,
 		UpdatedAtNs:               now,
@@ -517,6 +587,8 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 	sub.SetEphemeral(newEphemeral)
 	sub.SetIncrementalAliveNodes(newIncrementalAliveNodes)
 	sub.SetChainConfig(newChainProxy, newChainRelay)
+	sub.SetDedupConfig(newDedupMode, newDedupMax)
+	sub.SetActiveProbeDisabled(newActiveProbeDisabled)
 	sub.SetName(newName)
 	sub.SetEnabled(newEnabled)
 	sub.SetDefaultRoutingDisabled(newDefaultRoutingDisabled)
@@ -525,7 +597,7 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 
 	effects.chainChanged = oldChainProxy != newChainProxy || oldChainRelay != newChainRelay
 	effects.viewsChanged = nameChanged || enabledChanged || oldDefaultRoutingDisabled != newDefaultRoutingDisabled
-	effects.refresh = urlChanged || contentChanged
+	effects.refresh = urlChanged || contentChanged || oldDedupMode != newDedupMode || oldDedupMax != newDedupMax
 
 	r := s.subToResponse(sub)
 	return &r, nil

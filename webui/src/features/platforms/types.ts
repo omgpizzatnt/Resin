@@ -1,6 +1,13 @@
 export type PlatformMissAction = "TREAT_AS_EMPTY" | "REJECT";
 export type PlatformEmptyAccountBehavior = "RANDOM" | "FIXED_HEADER" | "ACCOUNT_HEADER_RULE";
-export type PlatformAllocationPolicy = "BALANCED" | "PREFER_LOW_LATENCY" | "PREFER_IDLE_IP";
+export type PlatformAllocationPolicy =
+  | "BALANCED"
+  | "PREFER_LOW_LATENCY"
+  | "PREFER_IDLE_IP"
+  | "PREFER_UNUSED_IP"
+  | "ROUND_ROBIN_IP"
+  | "RANDOM_IP"
+  | "LEAST_CONNECTIONS";
 export type IPQualityIPType = "ANY" | "NATIVE" | "BROADCAST";
 export type IPQualityResidential = "ANY" | "RESIDENTIAL" | "DATACENTER";
 
@@ -10,6 +17,10 @@ export type IPQualityFilter = {
   max_fraud_score: number; // 0 = unlimited
   ip_type: IPQualityIPType;
   residential: IPQualityResidential;
+  block_proxy?: boolean;
+  block_vpn?: boolean;
+  block_tor?: boolean;
+  block_abuser?: boolean;
   allow_unknown: boolean;
 };
 
@@ -26,6 +37,9 @@ export type Platform = {
   allocation_policy: PlatformAllocationPolicy;
   passive_circuit_breaker_disabled: boolean;
   ip_quality_filter: IPQualityFilter;
+  exclude_hosting?: boolean;
+  asn_excludes?: number[];
+  disable_on_status_codes?: number[];
   updated_at: string;
 };
 
@@ -47,6 +61,9 @@ export type PlatformCreateInput = {
   allocation_policy?: PlatformAllocationPolicy;
   passive_circuit_breaker_disabled?: boolean;
   ip_quality_filter?: IPQualityFilter;
+  exclude_hosting?: boolean;
+  asn_excludes?: number[];
+  disable_on_status_codes?: number[];
 };
 
 export type PlatformUpdateInput = {
@@ -60,6 +77,9 @@ export type PlatformUpdateInput = {
   allocation_policy?: PlatformAllocationPolicy;
   passive_circuit_breaker_disabled?: boolean;
   ip_quality_filter?: IPQualityFilter;
+  exclude_hosting?: boolean;
+  asn_excludes?: number[];
+  disable_on_status_codes?: number[];
 };
 
 export type PlatformLease = {

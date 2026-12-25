@@ -16,6 +16,9 @@ type Platform struct {
 	AllocationPolicy                 string          `json:"allocation_policy"`
 	PassiveCircuitBreakerDisabled    bool            `json:"passive_circuit_breaker_disabled"`
 	IPQualityFilter                  IPQualityFilter `json:"ip_quality_filter"`
+	ExcludeHosting                   bool            `json:"exclude_hosting"`
+	ASNExcludes                      []uint32        `json:"asn_excludes"`
+	DisableOnStatusCodes             []int           `json:"disable_on_status_codes"`
 	UpdatedAtNs                      int64           `json:"updated_at_ns"`
 }
 
@@ -41,8 +44,19 @@ type IPQualityFilter struct {
 	MaxFraudScore int    `json:"max_fraud_score"` // 0 = unlimited; otherwise the score must be <= this value
 	IPType        string `json:"ip_type"`         // ANY | NATIVE | BROADCAST
 	Residential   string `json:"residential"`     // ANY | RESIDENTIAL | DATACENTER
+	BlockProxy    bool   `json:"block_proxy"`     // reject egress IPs flagged as proxy
+	BlockVPN      bool   `json:"block_vpn"`       // reject egress IPs flagged as VPN
+	BlockTor      bool   `json:"block_tor"`       // reject egress IPs flagged as Tor
+	BlockAbuser   bool   `json:"block_abuser"`    // reject egress IPs flagged as abuser
 	AllowUnknown  bool   `json:"allow_unknown"`
 }
+
+// Subscription endpoint deduplication modes.
+const (
+	DedupModeNone           = "none"
+	DedupModeStrictEndpoint = "strict_endpoint"
+	DedupModeEndpoint       = "endpoint"
+)
 
 // Subscription represents a node subscription source.
 type Subscription struct {
@@ -58,6 +72,9 @@ type Subscription struct {
 	IncrementalAliveNodes     bool   `json:"incremental_alive_nodes"`
 	ChainProxy                bool   `json:"chain_proxy"`
 	ChainRelay                bool   `json:"chain_relay"`
+	DedupMode                 string `json:"dedup_mode"`
+	DedupMaxPerEndpoint       int    `json:"dedup_max_per_endpoint"`
+	ActiveProbeDisabled       bool   `json:"active_probe_disabled"`
 	EphemeralNodeEvictDelayNs int64  `json:"ephemeral_node_evict_delay_ns"`
 	CreatedAtNs               int64  `json:"created_at_ns"`
 	UpdatedAtNs               int64  `json:"updated_at_ns"`
@@ -101,6 +118,9 @@ type NodeDynamic struct {
 	CircuitOpenSince                   int64  `json:"circuit_open_since"`
 	EgressIP                           string `json:"egress_ip"`
 	EgressRegion                       string `json:"egress_region"`
+	EgressASN                          uint32 `json:"egress_asn"`
+	EgressASNOrg                       string `json:"egress_asn_org"`
+	EgressIsHosting                    bool   `json:"egress_is_hosting"`
 	EgressUpdatedAtNs                  int64  `json:"egress_updated_at_ns"`
 	LastLatencyProbeAttemptNs          int64  `json:"last_latency_probe_attempt_ns"`
 	LastAuthorityLatencyProbeAttemptNs int64  `json:"last_authority_latency_probe_attempt_ns"`

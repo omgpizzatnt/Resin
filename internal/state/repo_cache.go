@@ -82,6 +82,9 @@ func (r *CacheRepo) BulkUpsertNodesDynamic(nodes []model.NodeDynamic) error {
 				n.CircuitOpenSince,
 				n.EgressIP,
 				n.EgressRegion,
+				n.EgressASN,
+				n.EgressASNOrg,
+				n.EgressIsHosting,
 				n.EgressUpdatedAtNs,
 				n.LastLatencyProbeAttemptNs,
 				n.LastAuthorityLatencyProbeAttemptNs,
@@ -109,7 +112,8 @@ func (r *CacheRepo) BulkDeleteNodesDynamic(hashes []string) error {
 // LoadAllNodesDynamic reads all node dynamic records.
 func (r *CacheRepo) LoadAllNodesDynamic() ([]model.NodeDynamic, error) {
 	rows, err := r.db.Query(`
-		SELECT hash, failure_count, circuit_open_since, egress_ip, egress_region, egress_updated_at_ns,
+		SELECT hash, failure_count, circuit_open_since, egress_ip, egress_region,
+		       egress_asn, egress_asn_org, egress_is_hosting, egress_updated_at_ns,
 		       last_latency_probe_attempt_ns, last_authority_latency_probe_attempt_ns, last_egress_update_attempt_ns, chain_proxy
 		FROM nodes_dynamic`)
 	if err != nil {
@@ -126,6 +130,9 @@ func (r *CacheRepo) LoadAllNodesDynamic() ([]model.NodeDynamic, error) {
 			&n.CircuitOpenSince,
 			&n.EgressIP,
 			&n.EgressRegion,
+			&n.EgressASN,
+			&n.EgressASNOrg,
+			&n.EgressIsHosting,
 			&n.EgressUpdatedAtNs,
 			&n.LastLatencyProbeAttemptNs,
 			&n.LastAuthorityLatencyProbeAttemptNs,
@@ -396,6 +403,9 @@ func (r *CacheRepo) FlushTx(ops FlushOps) error {
 				n.CircuitOpenSince,
 				n.EgressIP,
 				n.EgressRegion,
+				n.EgressASN,
+				n.EgressASNOrg,
+				n.EgressIsHosting,
 				n.EgressUpdatedAtNs,
 				n.LastLatencyProbeAttemptNs,
 				n.LastAuthorityLatencyProbeAttemptNs,
@@ -446,6 +456,59 @@ func (r *CacheRepo) FlushTx(ops FlushOps) error {
 	return tx.Commit()
 }
 
+// --- platform_node_disables ---
+
+// PlatformNodeDisableRow represents one persisted platform-scoped disabled node.
+type PlatformNodeDisableRow struct {
+	PlatformID   string
+	NodeHash     string
+	StatusCode   int
+	DisabledAtNs int64
+}
+
+// UpsertPlatformNodeDisable persists a platform-scoped status-code auto-disable.
+func (r *CacheRepo) UpsertPlatformNodeDisable(row PlatformNodeDisableRow) error {
+	_, err := r.db.Exec(
+		`INSERT INTO platform_node_disables (platform_id, node_hash, status_code, disabled_at_ns)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(platform_id, node_hash) DO UPDATE SET
+			status_code    = excluded.status_code,
+			disabled_at_ns = excluded.disabled_at_ns`,
+		row.PlatformID, row.NodeHash, row.StatusCode, row.DisabledAtNs,
+	)
+	return err
+}
+
+// DeletePlatformNodeDisable removes a platform-scoped node disable.
+func (r *CacheRepo) DeletePlatformNodeDisable(platformID, nodeHash string) error {
+	_, err := r.db.Exec(`DELETE FROM platform_node_disables WHERE platform_id = ? AND node_hash = ?`, platformID, nodeHash)
+	return err
+}
+
+// DeletePlatformNodeDisablesByPlatform removes all disabled-node records for a platform.
+func (r *CacheRepo) DeletePlatformNodeDisablesByPlatform(platformID string) error {
+	_, err := r.db.Exec(`DELETE FROM platform_node_disables WHERE platform_id = ?`, platformID)
+	return err
+}
+
+// LoadAllPlatformNodeDisables loads all persisted platform-scoped node disables.
+func (r *CacheRepo) LoadAllPlatformNodeDisables() ([]PlatformNodeDisableRow, error) {
+	rows, err := r.db.Query(`SELECT platform_id, node_hash, status_code, disabled_at_ns FROM platform_node_disables`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PlatformNodeDisableRow
+	for rows.Next() {
+		var row PlatformNodeDisableRow
+		if err := rows.Scan(&row.PlatformID, &row.NodeHash, &row.StatusCode, &row.DisabledAtNs); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 // SQL constants for FlushTx. Extracted to avoid string duplication.
 const (
 	upsertNodesStaticSQL = `INSERT INTO nodes_static (hash, raw_options_json, created_at_ns)
@@ -455,15 +518,19 @@ const (
 			created_at_ns    = excluded.created_at_ns`
 
 	upsertNodesDynamicSQL = `INSERT INTO nodes_dynamic (
-			hash, failure_count, circuit_open_since, egress_ip, egress_region, egress_updated_at_ns,
+			hash, failure_count, circuit_open_since, egress_ip, egress_region,
+			egress_asn, egress_asn_org, egress_is_hosting, egress_updated_at_ns,
 			last_latency_probe_attempt_ns, last_authority_latency_probe_attempt_ns, last_egress_update_attempt_ns, chain_proxy
 		)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(hash) DO UPDATE SET
 			failure_count                          = excluded.failure_count,
 			circuit_open_since                     = excluded.circuit_open_since,
 			egress_ip                              = excluded.egress_ip,
 			egress_region                          = excluded.egress_region,
+			egress_asn                             = excluded.egress_asn,
+			egress_asn_org                         = excluded.egress_asn_org,
+			egress_is_hosting                      = excluded.egress_is_hosting,
 			egress_updated_at_ns                   = excluded.egress_updated_at_ns,
 			last_latency_probe_attempt_ns          = excluded.last_latency_probe_attempt_ns,
 			last_authority_latency_probe_attempt_ns = excluded.last_authority_latency_probe_attempt_ns,

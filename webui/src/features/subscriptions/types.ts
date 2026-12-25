@@ -1,3 +1,5 @@
+export type SubscriptionDedupMode = "none" | "strict_endpoint" | "endpoint";
+
 export type Subscription = {
   id: string;
   name: string;
@@ -11,6 +13,10 @@ export type Subscription = {
   incremental_alive_nodes: boolean;
   chain_proxy: boolean;
   chain_relay: boolean;
+  dedup_mode?: SubscriptionDedupMode;
+  dedup_max_per_endpoint?: number;
+  dedup_dropped?: number;
+  active_probe_disabled?: boolean;
   ephemeral_node_evict_delay: string;
   enabled: boolean;
   default_routing_disabled: boolean;
@@ -39,6 +45,9 @@ export type SubscriptionCreateInput = {
   incremental_alive_nodes?: boolean;
   chain_proxy?: boolean;
   chain_relay?: boolean;
+  dedup_mode?: SubscriptionDedupMode;
+  dedup_max_per_endpoint?: number;
+  active_probe_disabled?: boolean;
   ephemeral_node_evict_delay?: string;
 };
 
@@ -53,5 +62,8 @@ export type SubscriptionUpdateInput = {
   incremental_alive_nodes?: boolean;
   chain_proxy?: boolean;
   chain_relay?: boolean;
+  dedup_mode?: SubscriptionDedupMode;
+  dedup_max_per_endpoint?: number;
+  active_probe_disabled?: boolean;
   ephemeral_node_evict_delay?: string;
 };

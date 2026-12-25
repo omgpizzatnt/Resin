@@ -368,6 +368,7 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			lifecycle.setHTTPStatus(resp.StatusCode)
+			recordUpstreamStatusAsync(p.health, route, resp.StatusCode)
 			lifecycle.addIngressBytes(headerWireLen(resp.Header))
 			if resp.StatusCode == http.StatusSwitchingProtocols {
 				// 101 upgrade responses require a writable backend body

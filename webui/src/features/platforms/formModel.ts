@@ -48,7 +48,14 @@ export const platformFormSchema = z.object({
   ip_quality_max_fraud_score: z.string().optional(),
   ip_quality_ip_type: z.enum(ipQualityIPTypes),
   ip_quality_residential: z.enum(ipQualityResidentials),
+  ip_quality_block_proxy: z.boolean(),
+  ip_quality_block_vpn: z.boolean(),
+  ip_quality_block_tor: z.boolean(),
+  ip_quality_block_abuser: z.boolean(),
   ip_quality_allow_unknown: z.boolean(),
+  exclude_hosting: z.boolean(),
+  asn_excludes_text: z.string().optional(),
+  disable_on_status_codes_text: z.string().optional(),
 }).superRefine((value, ctx) => {
   const maxScore = value.ip_quality_max_fraud_score?.trim() ?? "";
   if (maxScore !== "" && !/^\d{1,3}$/.test(maxScore)) {
@@ -92,8 +99,25 @@ export const defaultPlatformFormValues: PlatformFormValues = {
   ip_quality_max_fraud_score: "",
   ip_quality_ip_type: "ANY",
   ip_quality_residential: "ANY",
+  ip_quality_block_proxy: false,
+  ip_quality_block_vpn: false,
+  ip_quality_block_tor: false,
+  ip_quality_block_abuser: false,
   ip_quality_allow_unknown: false,
+  exclude_hosting: false,
+  asn_excludes_text: "",
+  disable_on_status_codes_text: "",
 };
+
+function parsePositiveIntList(raw?: string): number[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\s,;]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^\d+$/.test(s))
+    .map((s) => Number(s))
+    .filter((n) => Number.isInteger(n) && n > 0);
+}
 
 export function platformToFormValues(platform: Platform): PlatformFormValues {
   const regexFilters = Array.isArray(platform.regex_filters) ? platform.regex_filters : [];
@@ -114,7 +138,14 @@ export function platformToFormValues(platform: Platform): PlatformFormValues {
     ip_quality_max_fraud_score: filter.max_fraud_score > 0 ? String(filter.max_fraud_score) : "",
     ip_quality_ip_type: filter.ip_type,
     ip_quality_residential: filter.residential,
+    ip_quality_block_proxy: Boolean(filter.block_proxy),
+    ip_quality_block_vpn: Boolean(filter.block_vpn),
+    ip_quality_block_tor: Boolean(filter.block_tor),
+    ip_quality_block_abuser: Boolean(filter.block_abuser),
     ip_quality_allow_unknown: filter.allow_unknown,
+    exclude_hosting: Boolean(platform.exclude_hosting),
+    asn_excludes_text: (platform.asn_excludes ?? []).join(", "),
+    disable_on_status_codes_text: (platform.disable_on_status_codes ?? []).join(", "),
   };
 }
 
@@ -133,8 +164,17 @@ function toPlatformPayloadBase(values: PlatformFormValues) {
       max_fraud_score: Number(values.ip_quality_max_fraud_score?.trim() || 0),
       ip_type: values.ip_quality_ip_type,
       residential: values.ip_quality_residential,
+      block_proxy: values.ip_quality_block_proxy,
+      block_vpn: values.ip_quality_block_vpn,
+      block_tor: values.ip_quality_block_tor,
+      block_abuser: values.ip_quality_block_abuser,
       allow_unknown: values.ip_quality_allow_unknown,
     },
+    exclude_hosting: values.exclude_hosting,
+    asn_excludes: parsePositiveIntList(values.asn_excludes_text),
+    disable_on_status_codes: parsePositiveIntList(values.disable_on_status_codes_text).filter(
+      (n) => n >= 100 && n <= 599,
+    ),
   };
 }
 

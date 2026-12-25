@@ -35,6 +35,9 @@ type PlatformResponse struct {
 	AllocationPolicy                 string                `json:"allocation_policy"`
 	PassiveCircuitBreakerDisabled    bool                  `json:"passive_circuit_breaker_disabled"`
 	IPQualityFilter                  model.IPQualityFilter `json:"ip_quality_filter"`
+	ExcludeHosting                   bool                  `json:"exclude_hosting"`
+	ASNExcludes                      []uint32              `json:"asn_excludes"`
+	DisableOnStatusCodes             []int                 `json:"disable_on_status_codes"`
 	UpdatedAt                        string                `json:"updated_at"`
 }
 
@@ -54,6 +57,9 @@ func platformToResponse(p model.Platform) PlatformResponse {
 		AllocationPolicy:                 p.AllocationPolicy,
 		PassiveCircuitBreakerDisabled:    p.PassiveCircuitBreakerDisabled,
 		IPQualityFilter:                  platform.NormalizeIPQualityFilter(p.IPQualityFilter),
+		ExcludeHosting:                   p.ExcludeHosting,
+		ASNExcludes:                      platform.NormalizeASNExcludes(p.ASNExcludes),
+		DisableOnStatusCodes:             platform.NormalizeDisableOnStatusCodes(p.DisableOnStatusCodes),
 		UpdatedAt:                        time.Unix(0, p.UpdatedAtNs).UTC().Format(time.RFC3339Nano),
 	}
 }
@@ -81,6 +87,9 @@ type platformConfig struct {
 	AllocationPolicy                 string
 	PassiveCircuitBreakerDisabled    bool
 	IPQualityFilter                  model.IPQualityFilter
+	ExcludeHosting                   bool
+	ASNExcludes                      []uint32
+	DisableOnStatusCodes             []int
 }
 
 func normalizePlatformMissAction(raw string) string {
@@ -127,6 +136,9 @@ func platformConfigFromModel(mp model.Platform) platformConfig {
 		AllocationPolicy:                 mp.AllocationPolicy,
 		PassiveCircuitBreakerDisabled:    mp.PassiveCircuitBreakerDisabled,
 		IPQualityFilter:                  platform.NormalizeIPQualityFilter(mp.IPQualityFilter),
+		ExcludeHosting:                   mp.ExcludeHosting,
+		ASNExcludes:                      platform.NormalizeASNExcludes(mp.ASNExcludes),
+		DisableOnStatusCodes:             platform.NormalizeDisableOnStatusCodes(mp.DisableOnStatusCodes),
 	}
 }
 
@@ -143,6 +155,9 @@ func (cfg platformConfig) toModel(id string, updatedAtNs int64) model.Platform {
 		AllocationPolicy:                 cfg.AllocationPolicy,
 		PassiveCircuitBreakerDisabled:    cfg.PassiveCircuitBreakerDisabled,
 		IPQualityFilter:                  platform.NormalizeIPQualityFilter(cfg.IPQualityFilter),
+		ExcludeHosting:                   cfg.ExcludeHosting,
+		ASNExcludes:                      platform.NormalizeASNExcludes(cfg.ASNExcludes),
+		DisableOnStatusCodes:             platform.NormalizeDisableOnStatusCodes(cfg.DisableOnStatusCodes),
 		UpdatedAtNs:                      updatedAtNs,
 	}
 }
@@ -165,6 +180,9 @@ func (cfg platformConfig) toRuntime(id string) (*platform.Platform, error) {
 		cfg.PassiveCircuitBreakerDisabled,
 	)
 	plat.IPQualityFilter = platform.NormalizeIPQualityFilter(cfg.IPQualityFilter)
+	plat.ExcludeHosting = cfg.ExcludeHosting
+	plat.ASNExcludes = platform.NormalizeASNExcludes(cfg.ASNExcludes)
+	plat.DisableOnStatusCodes = platform.NormalizeDisableOnStatusCodes(cfg.DisableOnStatusCodes)
 	return plat, nil
 }
 
@@ -225,10 +243,14 @@ func validatePlatformAllocationPolicy(raw string) *ServiceError {
 		return nil
 	}
 	return invalidArg(fmt.Sprintf(
-		"allocation_policy: must be %s, %s, or %s",
+		"allocation_policy: must be %s, %s, %s, %s, %s, %s, or %s",
 		platform.AllocationPolicyBalanced,
 		platform.AllocationPolicyPreferLowLatency,
 		platform.AllocationPolicyPreferIdleIP,
+		platform.AllocationPolicyPreferUnusedIP,
+		platform.AllocationPolicyRoundRobinIP,
+		platform.AllocationPolicyRandomIP,
+		platform.AllocationPolicyLeastConnections,
 	))
 }
 
@@ -277,6 +299,14 @@ func validatePlatformConfig(cfg *platformConfig, validateRegionFilters bool) *Se
 	if err := platform.ValidateIPQualityFilter(cfg.IPQualityFilter); err != nil {
 		return invalidArg(err.Error())
 	}
+	if err := platform.ValidateASNExcludes(cfg.ASNExcludes); err != nil {
+		return invalidArg(err.Error())
+	}
+	cfg.ASNExcludes = platform.NormalizeASNExcludes(cfg.ASNExcludes)
+	if err := platform.ValidateDisableOnStatusCodes(cfg.DisableOnStatusCodes); err != nil {
+		return invalidArg(err.Error())
+	}
+	cfg.DisableOnStatusCodes = platform.NormalizeDisableOnStatusCodes(cfg.DisableOnStatusCodes)
 	return nil
 }
 
@@ -348,6 +378,9 @@ type CreatePlatformRequest struct {
 	AllocationPolicy                 *string                `json:"allocation_policy"`
 	PassiveCircuitBreakerDisabled    *bool                  `json:"passive_circuit_breaker_disabled"`
 	IPQualityFilter                  *model.IPQualityFilter `json:"ip_quality_filter"`
+	ExcludeHosting                   *bool                  `json:"exclude_hosting"`
+	ASNExcludes                      []uint32               `json:"asn_excludes"`
+	DisableOnStatusCodes             []int                  `json:"disable_on_status_codes"`
 }
 
 // CreatePlatform creates a new platform.
@@ -407,6 +440,15 @@ func (s *ControlPlaneService) CreatePlatform(req CreatePlatformRequest) (*Platfo
 	}
 	if req.IPQualityFilter != nil {
 		cfg.IPQualityFilter = *req.IPQualityFilter
+	}
+	if req.ExcludeHosting != nil {
+		cfg.ExcludeHosting = *req.ExcludeHosting
+	}
+	if req.ASNExcludes != nil {
+		cfg.ASNExcludes = req.ASNExcludes
+	}
+	if req.DisableOnStatusCodes != nil {
+		cfg.DisableOnStatusCodes = req.DisableOnStatusCodes
 	}
 	if err := validatePlatformConfig(&cfg, true); err != nil {
 		return nil, err
@@ -532,6 +574,33 @@ func (s *ControlPlaneService) UpdatePlatform(id string, patchJSON json.RawMessag
 		}
 		cfg.IPQualityFilter = f
 	}
+	if eh, ok, err := patch.optionalBool("exclude_hosting"); err != nil {
+		return nil, err
+	} else if ok {
+		cfg.ExcludeHosting = eh
+	}
+	if raw, ok := patch["asn_excludes"]; ok {
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil, invalidArg("asn_excludes: must be an array of positive integers")
+		}
+		var list []uint32
+		if err := json.Unmarshal(b, &list); err != nil {
+			return nil, invalidArg("asn_excludes: must be an array of positive integers")
+		}
+		cfg.ASNExcludes = list
+	}
+	if raw, ok := patch["disable_on_status_codes"]; ok {
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil, invalidArg("disable_on_status_codes: must be an array of HTTP status codes")
+		}
+		var codes []int
+		if err := json.Unmarshal(b, &codes); err != nil {
+			return nil, invalidArg("disable_on_status_codes: must be an array of HTTP status codes")
+		}
+		cfg.DisableOnStatusCodes = codes
+	}
 	if err := validatePlatformConfig(&cfg, regionFiltersPatched); err != nil {
 		return nil, err
 	}
@@ -539,6 +608,15 @@ func (s *ControlPlaneService) UpdatePlatform(id string, patchJSON json.RawMessag
 	mp, plat, svcErr := s.compileAndUpsertPlatform(id, cfg)
 	if svcErr != nil {
 		return nil, svcErr
+	}
+
+	// Preserve existing platform-scoped status-code disables across replacement.
+	if oldPlat, ok := s.Pool.GetPlatform(id); ok && oldPlat != nil {
+		for _, rec := range oldPlat.ListDisabledNodes() {
+			if h, err := node.ParseHex(rec.NodeHash); err == nil {
+				plat.DisableNode(h, rec.StatusCode, rec.DisabledAtNs)
+			}
+		}
 	}
 
 	// Replace in topology pool.
@@ -628,6 +706,9 @@ type NodeSummary struct {
 	FailureCount                     int       `json:"failure_count"`
 	EgressIP                         string    `json:"egress_ip,omitempty"`
 	Region                           string    `json:"region,omitempty"`
+	EgressASN                        uint32    `json:"egress_asn,omitempty"`
+	EgressASNOrg                     string    `json:"egress_asn_org,omitempty"`
+	EgressIsHosting                  bool      `json:"egress_is_hosting,omitempty"`
 	LastEgressUpdate                 string    `json:"last_egress_update,omitempty"`
 	LastLatencyProbeAttempt          string    `json:"last_latency_probe_attempt,omitempty"`
 	LastAuthorityLatencyProbeAttempt string    `json:"last_authority_latency_probe_attempt,omitempty"`
@@ -637,6 +718,12 @@ type NodeSummary struct {
 	FraudScore                       *int      `json:"fraud_score,omitempty"`
 	IsBroadcast                      *bool     `json:"is_broadcast,omitempty"`
 	IsResidential                    *bool     `json:"is_residential,omitempty"`
+	IsProxy                          *bool     `json:"is_proxy,omitempty"`
+	IsVPN                            *bool     `json:"is_vpn,omitempty"`
+	IsTor                            *bool     `json:"is_tor,omitempty"`
+	IsAbuser                         *bool     `json:"is_abuser,omitempty"`
+	IsMobile                         *bool     `json:"is_mobile,omitempty"`
+	QualitySources                   []string  `json:"quality_sources,omitempty"`
 	IPQualityStatus                  string    `json:"ip_quality_status"` // success | partial | failed | unknown
 	IPQualityCheckedAt               string    `json:"ip_quality_checked_at,omitempty"`
 	IPQualityFailureReason           string    `json:"ip_quality_failure_reason,omitempty"`
@@ -665,8 +752,11 @@ func (s *ControlPlaneService) nodeEntryToSummary(h node.Hash, entry *node.NodeEn
 		Enabled:      true,
 		ChainProxy:   entry.RoutingRole() == node.RoleChain,
 		HasOutbound:  entry.HasOutbound(),
-		LastError:    entry.GetLastError(),
-		FailureCount: int(entry.FailureCount.Load()),
+		LastError:       entry.GetLastError(),
+		FailureCount:    int(entry.FailureCount.Load()),
+		EgressASN:       entry.GetEgressASN(),
+		EgressASNOrg:    entry.GetEgressASNOrg(),
+		EgressIsHosting: entry.IsEgressHosting(),
 	}
 
 	if s != nil && s.Pool != nil {
@@ -841,6 +931,16 @@ func (s *ControlPlaneService) applyNodeIPQuality(ns *NodeSummary, egressIP netip
 		return
 	}
 	ns.FraudScore, ns.IsBroadcast, ns.IsResidential = rec.FraudScore, rec.IsBroadcast, rec.IsResidential
+	ns.IsProxy, ns.IsVPN, ns.IsTor, ns.IsAbuser, ns.IsMobile = rec.IsProxy, rec.IsVPN, rec.IsTor, rec.IsAbuser, rec.IsMobile
+	if len(rec.Sources) > 0 {
+		ns.QualitySources = append([]string(nil), rec.Sources...)
+	}
+	if ns.EgressASN == 0 && rec.ASN != 0 {
+		ns.EgressASN = rec.ASN
+	}
+	if ns.EgressASNOrg == "" && rec.ASNOrg != "" {
+		ns.EgressASNOrg = rec.ASNOrg
+	}
 	if rec.LastAttemptFailed() {
 		ns.IPQualityFailureReason = rec.Reason
 	}
@@ -852,6 +952,43 @@ func (s *ControlPlaneService) applyNodeIPQuality(ns *NodeSummary, egressIP netip
 	if rec.CheckedAtNs > 0 {
 		ns.IPQualityCheckedAt = time.Unix(0, rec.CheckedAtNs).UTC().Format(time.RFC3339Nano)
 	}
+}
+
+// ListPlatformDisabledNodes returns nodes auto-disabled on one platform by upstream HTTP status codes.
+func (s *ControlPlaneService) ListPlatformDisabledNodes(platformID string) ([]platform.DisabledNodeRecord, error) {
+	plat, ok := s.Pool.GetPlatform(platformID)
+	if !ok || plat == nil {
+		return nil, notFound("platform not found")
+	}
+	return plat.ListDisabledNodes(), nil
+}
+
+// EnablePlatformDisabledNode clears a platform-scoped status-code auto-disable and re-evaluates the node.
+func (s *ControlPlaneService) EnablePlatformDisabledNode(platformID, hashStr string) error {
+	plat, ok := s.Pool.GetPlatform(platformID)
+	if !ok || plat == nil {
+		return notFound("platform not found")
+	}
+	h, err := node.ParseHex(hashStr)
+	if err != nil {
+		return invalidArg("node_hash: invalid format")
+	}
+	if !plat.EnableDisabledNode(h) {
+		return notFound("disabled node not found on platform")
+	}
+	if s.Engine != nil {
+		if err := s.Engine.DeletePlatformNodeDisable(platformID, h.Hex()); err != nil {
+			return internal("delete platform disabled node", err)
+		}
+	}
+	if s.Pool != nil {
+		var geoLookup platform.GeoLookupFunc
+		if s.GeoIP != nil {
+			geoLookup = s.GeoIP.Lookup
+		}
+		plat.NotifyDirty(h, s.Pool.GetEntry, s.Pool.MakeSubLookup(), geoLookup)
+	}
+	return nil
 }
 
 // IPQualityOverview returns the quality statistics shown on the dashboard.

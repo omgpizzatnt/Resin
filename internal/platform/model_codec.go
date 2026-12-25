@@ -149,6 +149,15 @@ func BuildFromModel(mp model.Platform) (*Platform, error) {
 		mp.AllocationPolicy,
 		mp.PassiveCircuitBreakerDisabled,
 	)
+	if err := ValidateASNExcludes(mp.ASNExcludes); err != nil {
+		return nil, fmt.Errorf("decode platform %s %w", mp.ID, err)
+	}
+	if err := ValidateDisableOnStatusCodes(mp.DisableOnStatusCodes); err != nil {
+		return nil, fmt.Errorf("decode platform %s %w", mp.ID, err)
+	}
 	plat.IPQualityFilter = NormalizeIPQualityFilter(mp.IPQualityFilter)
+	plat.ExcludeHosting = mp.ExcludeHosting
+	plat.ASNExcludes = NormalizeASNExcludes(mp.ASNExcludes)
+	plat.DisableOnStatusCodes = NormalizeDisableOnStatusCodes(mp.DisableOnStatusCodes)
 	return plat, nil
 }

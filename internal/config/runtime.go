@@ -30,14 +30,27 @@ type RuntimeConfig struct {
 	// IP quality
 	IPQualityEnabled bool   `json:"ip_quality_enabled"`
 	IPQualityURL     string `json:"ip_quality_url"`
-	// Alternative ippure-compatible sources tried in order when the primary
-	// URL fails for a node.
+	// Alternative quality sources (ippure-compatible, ipapi.is, or ip-api.com)
+	// tried in order when the primary URL fails or when cross-check is enabled.
 	IPQualityFallbackURLs []string `json:"ip_quality_fallback_urls"`
-	IPQualityTTL          Duration `json:"ip_quality_ttl"`
-	IPQualityFailBackoff  Duration `json:"ip_quality_fail_backoff"`
-	IPQualityConcurrency  int      `json:"ip_quality_concurrency"`
-	IPQualityQPS          float64  `json:"ip_quality_qps"`
-	IPQualityTimeout      Duration `json:"ip_quality_timeout"`
+	// IPQualityCrossCheck queries all configured sources and merges them
+	// conservatively (worst score wins, any hosting/proxy/abuser flag sticks).
+	IPQualityCrossCheck bool `json:"ip_quality_cross_check"`
+	// IPQualitySkipHosting skips external IP quality lookups for egress IPs
+	// already classified offline as datacenter/hosting ASNs.
+	IPQualitySkipHosting bool     `json:"ip_quality_skip_hosting"`
+	IPQualityTTL         Duration `json:"ip_quality_ttl"`
+	IPQualityFailBackoff Duration `json:"ip_quality_fail_backoff"`
+	IPQualityConcurrency int      `json:"ip_quality_concurrency"`
+	IPQualityQPS         float64  `json:"ip_quality_qps"`
+	IPQualityTimeout     Duration `json:"ip_quality_timeout"`
+
+	// Anti-disguise-node probe optimization
+	// EgressProbeLeadersPerIP limits periodic latency/egress probes to at most
+	// N healthy leader nodes per verified egress IP (0 = probe every node).
+	EgressProbeLeadersPerIP int `json:"egress_probe_leaders_per_ip"`
+	// ProbeMaxRPS caps global probe launches per second (0 = unlimited).
+	ProbeMaxRPS float64 `json:"probe_max_rps"`
 
 	// P2C
 	P2CLatencyWindow   Duration `json:"p2c_latency_window"`
@@ -70,12 +83,17 @@ func NewDefaultRuntimeConfig() *RuntimeConfig {
 
 		IPQualityEnabled:      true,
 		IPQualityURL:          DefaultIPQualityURL,
-		IPQualityFallbackURLs: []string{DefaultIPQualityFallbackURL},
+		IPQualityFallbackURLs: []string{DefaultIPQualityFallbackURL, DefaultIPQualityIPAPIsURL, DefaultIPQualityIPAPIURL},
+		IPQualityCrossCheck:   true,
+		IPQualitySkipHosting:  true,
 		IPQualityTTL:          Duration(7 * 24 * time.Hour),
 		IPQualityFailBackoff:  Duration(10 * time.Minute),
 		IPQualityConcurrency:  16,
 		IPQualityQPS:          5,
 		IPQualityTimeout:      Duration(15 * time.Second),
+
+		EgressProbeLeadersPerIP: 2,
+		ProbeMaxRPS:             0,
 
 		P2CLatencyWindow:   Duration(10 * time.Minute),
 		LatencyDecayWindow: Duration(10 * time.Minute),
@@ -90,9 +108,15 @@ func NewDefaultRuntimeConfig() *RuntimeConfig {
 // It is a third-party service and can be replaced in the system settings.
 const DefaultIPQualityURL = "https://my.123169.xyz/v1/info"
 
-// DefaultIPQualityFallbackURL is the alternative source tried when the
-// primary one fails for a node.
+// DefaultIPQualityFallbackURL is the alternative ippure-compatible source.
 const DefaultIPQualityFallbackURL = "https://my.ippure.com/v1/info"
+
+// DefaultIPQualityIPAPIsURL is the built-in free keyless ipapi.is endpoint for
+// cross-checking proxy/vpn/tor/abuser/datacenter flags.
+const DefaultIPQualityIPAPIsURL = "https://api.ipapi.is/"
+
+// DefaultIPQualityIPAPIURL is the built-in free keyless ip-api.com endpoint.
+const DefaultIPQualityIPAPIURL = "http://ip-api.com/json/?fields=status,message,query,countryCode,isp,org,as,mobile,proxy,hosting"
 
 // FillIPQualityDefaults restores the IP quality defaults of a config persisted
 // before those settings existed. It only acts when every numeric setting is
@@ -117,6 +141,8 @@ func FillIPQualityDefaults(cfg *RuntimeConfig) {
 	if len(cfg.IPQualityFallbackURLs) == 0 {
 		cfg.IPQualityFallbackURLs = append([]string(nil), def.IPQualityFallbackURLs...)
 	}
+	cfg.IPQualityCrossCheck = def.IPQualityCrossCheck
+	cfg.IPQualitySkipHosting = def.IPQualitySkipHosting
 	cfg.IPQualityTTL = def.IPQualityTTL
 	cfg.IPQualityFailBackoff = def.IPQualityFailBackoff
 	cfg.IPQualityConcurrency = def.IPQualityConcurrency
