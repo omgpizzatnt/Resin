@@ -107,6 +107,9 @@ export async function listNodes(filters: NodeListQuery): Promise<PageResponse<No
   if (filters.ip_blocked !== undefined) {
     query.set("ip_blocked", String(filters.ip_blocked));
   }
+  if (filters.dedup_egress_ip !== undefined) {
+    query.set("dedup_egress_ip", String(filters.dedup_egress_ip));
+  }
 
   const data = await apiRequest<PageResponse<ApiNodeSummary>>(`${basePath}?${query.toString()}`);
   return {

@@ -39,6 +39,7 @@ export type NodeSummary = {
   ip_quality_checked_at?: string;
   ip_quality_failure_reason?: string;
   ip_egress_blocked?: boolean;
+  same_egress_count?: number;
   tags: NodeTag[];
 };
 
@@ -49,6 +50,7 @@ export type PageResponse<T> = {
   offset: number;
   unique_egress_ips: number;
   unique_healthy_egress_ips: number;
+  collapsed_duplicates?: number;
 };
 
 export type NodeSortBy = "tag" | "created_at" | "failure_count" | "region";
@@ -72,6 +74,8 @@ export type NodeListFilters = {
   ip_quality_allow_unknown?: boolean;
   // Frozen egress IP filter (global blocklist membership).
   ip_blocked?: boolean;
+  // Collapse nodes sharing the same measured egress IP, keeping the fastest one.
+  dedup_egress_ip?: boolean;
 };
 
 export type NodeListQuery = NodeListFilters & {

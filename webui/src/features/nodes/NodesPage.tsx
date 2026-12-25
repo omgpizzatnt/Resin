@@ -42,6 +42,8 @@ type NodeFilterDraft = {
   ip_quality_residential: string; // "" | ANY | RESIDENTIAL | DATACENTER
   // Frozen egress IP filter.
   ip_blocked: string; // "" | "true"
+  // Collapse nodes sharing the same measured egress IP, keeping the fastest one.
+  dedup_egress_ip: string; // "true" | "false"
 };
 
 const defaultFilterDraft: NodeFilterDraft = {
@@ -56,6 +58,7 @@ const defaultFilterDraft: NodeFilterDraft = {
   ip_quality_ip_type: "",
   ip_quality_residential: "",
   ip_blocked: "",
+  dedup_egress_ip: "true",
 };
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100, 200, 500, 1000, 2000, 5000] as const;
@@ -151,6 +154,7 @@ function draftFromQuery(search: string): NodeFilterDraft {
     ip_quality_ip_type: trimQueryValue(params, "ip_quality_ip_type").toUpperCase(),
     ip_quality_residential: trimQueryValue(params, "ip_quality_residential").toUpperCase(),
     ip_blocked: trimQueryValue(params, "ip_blocked"),
+    dedup_egress_ip: parseBoolParam(params.get("dedup_egress_ip")) === false ? "false" : "true",
   };
 }
 
@@ -216,6 +220,7 @@ function draftToActiveFilters(draft: NodeFilterDraft): NodeListFilters {
   if (blocked !== undefined) {
     active.ip_blocked = blocked;
   }
+  active.dedup_egress_ip = draft.dedup_egress_ip !== "false";
 
   return active;
 }
@@ -611,12 +616,22 @@ export function NodesPage() {
         const node = info.row.original;
         const val = node.egress_ip || "-";
         const blocked = node.ip_egress_blocked;
+        const dupCount = node.same_egress_count && node.same_egress_count > 1 ? node.same_egress_count : 0;
+        const dupTitle = dupCount ? t("该出口 IP 共有 {{count}} 个节点，当前显示最快 1 个", { count: dupCount }) : "";
         return (
           <div
-            style={{ maxWidth: "110px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: blocked ? "var(--text-muted)" : undefined }}
-            title={blocked ? `${val}（已冻结）` : val}
+            style={{ maxWidth: "150px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: blocked ? "var(--text-muted)" : undefined }}
+            title={[blocked ? `${val}（已冻结）` : val, dupTitle].filter(Boolean).join(" — ")}
           >
             {val}
+            {dupCount > 0 ? (
+              <span
+                style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginLeft: "4px" }}
+                title={dupTitle}
+              >
+                +{dupCount - 1}
+              </span>
+            ) : null}
             {blocked ? (
               <span style={{ color: "#e23b3b", fontWeight: 600, marginLeft: "4px" }} title={t("该出口 IP 已被冻结，不参与探测与路由")}>
                 已冻结
@@ -800,7 +815,12 @@ export function NodesPage() {
         <div className="list-card-header">
           <div>
             <h3>{t("节点列表")}</h3>
-            <p>{t("共 {{total}} 个节点，{{healthy}} 个健康 IP", { total: nodesPage.total, healthy: nodesPage.unique_healthy_egress_ips })}</p>
+            <p>
+              {t("共 {{total}} 个节点，{{healthy}} 个健康 IP", { total: nodesPage.total, healthy: nodesPage.unique_healthy_egress_ips })}
+              {nodesPage.collapsed_duplicates && nodesPage.collapsed_duplicates > 0 ? (
+                <span>（{t("已折叠 {{count}} 个同 IP 节点", { count: nodesPage.collapsed_duplicates })}）</span>
+              ) : null}
+            </p>
           </div>
 
           <div
@@ -987,6 +1007,21 @@ export function NodesPage() {
               >
                 <option value="">{t("全部")}</option>
                 <option value="true">{t("已冻结")}</option>
+              </Select>
+            </div>
+
+            <div style={NODE_FILTER_ITEM_STYLE}>
+              <label htmlFor="node-dedup-egress-ip" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                {t("出口 IP 去重")}
+              </label>
+              <Select
+                id="node-dedup-egress-ip"
+                value={draftFilters.dedup_egress_ip}
+                onChange={(event) => handleFilterChange("dedup_egress_ip", event.target.value)}
+                style={NODE_FILTER_CONTROL_STYLE}
+              >
+                <option value="true">{t("仅保留最快 1 个")}</option>
+                <option value="false">{t("显示全部")}</option>
               </Select>
             </div>
 

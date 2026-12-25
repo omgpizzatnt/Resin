@@ -283,3 +283,92 @@ func TestHandleListNodes_EnabledFilter(t *testing.T) {
 		t.Fatalf("enabled=false total: got %v, want 1", body["total"])
 	}
 }
+
+func TestDedupNodesByFastestEgressIP(t *testing.T) {
+	fPtr := func(v float64) *float64 { return &v }
+	sPtr := func(v string) *string { return &v }
+
+	nodes := []service.NodeSummary{
+		// Same IP: circuit-open fast node vs healthy slower vs healthy fastest
+		{NodeHash: "h1", Enabled: true, HasOutbound: true, CircuitOpenSince: sPtr("2026-01-01T00:00:00Z"), EgressIP: "193.3.189.14", ReferenceLatencyMs: fPtr(10)},
+		{NodeHash: "h2", Enabled: true, HasOutbound: true, EgressIP: "193.3.189.14", ReferenceLatencyMs: fPtr(180)},
+		{NodeHash: "h3", Enabled: true, HasOutbound: true, EgressIP: "193.3.189.14", ReferenceLatencyMs: fPtr(95)},
+		// Same IP: healthy without latency vs healthy with latency
+		{NodeHash: "h4", Enabled: true, HasOutbound: true, EgressIP: "203.0.113.5"},
+		{NodeHash: "h5", Enabled: true, HasOutbound: true, EgressIP: "203.0.113.5", ReferenceLatencyMs: fPtr(220)},
+		// Empty egress IPs must never be collapsed
+		{NodeHash: "u1", Enabled: true, HasOutbound: true, EgressIP: ""},
+		{NodeHash: "u2", Enabled: true, HasOutbound: true, EgressIP: ""},
+		// Single node with unique IP stays untouched
+		{NodeHash: "s1", Enabled: true, HasOutbound: true, EgressIP: "198.51.100.8", ReferenceLatencyMs: fPtr(50)},
+	}
+
+	got, collapsed := dedupNodesByFastestEgressIP(nodes)
+	if collapsed != 3 {
+		t.Fatalf("collapsed: got %d, want 3", collapsed)
+	}
+	if len(got) != 5 {
+		t.Fatalf("len(got): got %d, want 5", len(got))
+	}
+
+	byHash := make(map[string]service.NodeSummary, len(got))
+	for _, n := range got {
+		byHash[n.NodeHash] = n
+	}
+	if n, ok := byHash["h3"]; !ok || n.SameEgressCount != 3 {
+		t.Fatalf("expected fastest healthy h3 with SameEgressCount=3, got ok=%v node=%+v", ok, n)
+	}
+	if n, ok := byHash["h5"]; !ok || n.SameEgressCount != 2 {
+		t.Fatalf("expected h5 (with latency) with SameEgressCount=2, got ok=%v node=%+v", ok, n)
+	}
+	if _, ok := byHash["u1"]; !ok {
+		t.Fatal("expected unprobed u1 to be preserved")
+	}
+	if _, ok := byHash["u2"]; !ok {
+		t.Fatal("expected unprobed u2 to be preserved")
+	}
+	if n, ok := byHash["s1"]; !ok || n.SameEgressCount != 0 {
+		t.Fatalf("expected unique s1 with SameEgressCount=0, got ok=%v node=%+v", ok, n)
+	}
+}
+
+func TestHandleListNodes_DedupEgressIP(t *testing.T) {
+	srv, cp, _ := newControlPlaneTestServer(t)
+
+	sub := subscription.NewSubscription("11111111-1111-1111-1111-111111111111", "sub-dedup", "https://example.com/d", true, false)
+	cp.SubMgr.Register(sub)
+
+	const raw1 = `{"type":"ss","server":"1.1.1.1","port":443}`
+	const raw2 = `{"type":"ss","server":"2.2.2.2","port":443}`
+	const raw3 = `{"type":"ss","server":"3.3.3.3","port":443}`
+	addNodeForNodeListTest(t, cp, sub, raw1, "193.3.189.14")
+	addNodeForNodeListTest(t, cp, sub, raw2, "193.3.189.14")
+	addNodeForNodeListTest(t, cp, sub, raw3, "198.51.100.2")
+	markNodeHealthyForNodeListTest(t, cp, raw1)
+	markNodeHealthyForNodeListTest(t, cp, raw2)
+	markNodeHealthyForNodeListTest(t, cp, raw3)
+
+	// Without dedup_egress_ip, all 3 nodes are returned.
+	recAll := doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?subscription_id="+sub.ID, nil, true)
+	if recAll.Code != http.StatusOK {
+		t.Fatalf("all status: got %d", recAll.Code)
+	}
+	bodyAll := decodeJSONMap(t, recAll)
+	if bodyAll["total"] != float64(3) {
+		t.Fatalf("all total: got %v, want 3", bodyAll["total"])
+	}
+
+	// With dedup_egress_ip=true, only 2 nodes remain and collapsed_duplicates=1.
+	recDedup := doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?subscription_id="+sub.ID+"&dedup_egress_ip=true", nil, true)
+	if recDedup.Code != http.StatusOK {
+		t.Fatalf("dedup status: got %d", recDedup.Code)
+	}
+	bodyDedup := decodeJSONMap(t, recDedup)
+	if bodyDedup["total"] != float64(2) {
+		t.Fatalf("dedup total: got %v, want 2", bodyDedup["total"])
+	}
+	if bodyDedup["collapsed_duplicates"] != float64(1) {
+		t.Fatalf("collapsed_duplicates: got %v, want 1", bodyDedup["collapsed_duplicates"])
+	}
+}
+

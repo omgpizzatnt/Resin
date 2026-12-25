@@ -730,6 +730,9 @@ type NodeSummary struct {
 	// IPEgressBlocked reports that the egress IP is frozen on the global
 	// blocklist; the node is excluded from every platform view and probe.
 	IPEgressBlocked bool `json:"ip_egress_blocked,omitempty"`
+	// SameEgressCount is populated when listing nodes with dedup_egress_ip=true
+	// and more than one matched node shares this egress IP.
+	SameEgressCount int `json:"same_egress_count,omitempty"`
 }
 
 // IsHealthyAndEnabled follows the node-summary health rule used by API/UI

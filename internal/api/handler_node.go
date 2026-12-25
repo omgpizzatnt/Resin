@@ -66,6 +66,72 @@ type nodeListPageResponse struct {
 	Offset                 int                   `json:"offset"`
 	UniqueEgressIPs        int                   `json:"unique_egress_ips"`
 	UniqueHealthyEgressIPs int                   `json:"unique_healthy_egress_ips"`
+	CollapsedDuplicates    int                   `json:"collapsed_duplicates,omitempty"`
+}
+
+func isFiniteLatency(v *float64) bool {
+	return v != nil && !math.IsNaN(*v) && !math.IsInf(*v, 0)
+}
+
+func isBetterEgressRepresentative(candidate, current service.NodeSummary) bool {
+	cHealthy := candidate.IsHealthyAndEnabled()
+	curHealthy := current.IsHealthyAndEnabled()
+	if cHealthy != curHealthy {
+		return cHealthy
+	}
+	cHasLat := isFiniteLatency(candidate.ReferenceLatencyMs)
+	curHasLat := isFiniteLatency(current.ReferenceLatencyMs)
+	if cHasLat != curHasLat {
+		return cHasLat
+	}
+	if cHasLat && curHasLat && *candidate.ReferenceLatencyMs != *current.ReferenceLatencyMs {
+		return *candidate.ReferenceLatencyMs < *current.ReferenceLatencyMs
+	}
+	if candidate.FailureCount != current.FailureCount {
+		return candidate.FailureCount < current.FailureCount
+	}
+	if tagCmp := strings.Compare(nodeTagSortKey(candidate), nodeTagSortKey(current)); tagCmp != 0 {
+		return tagCmp < 0
+	}
+	return candidate.NodeHash < current.NodeHash
+}
+
+// dedupNodesByFastestEgressIP collapses nodes sharing the same non-empty
+// measured egress IP, keeping only the healthiest and lowest-latency node.
+// Nodes with an empty egress IP are preserved as-is.
+func dedupNodesByFastestEgressIP(nodes []service.NodeSummary) ([]service.NodeSummary, int) {
+	if len(nodes) == 0 {
+		return nodes, 0
+	}
+	bestIdxByIP := make(map[string]int, len(nodes))
+	countByIP := make(map[string]int, len(nodes))
+	out := make([]service.NodeSummary, 0, len(nodes))
+	collapsed := 0
+
+	for _, n := range nodes {
+		if n.EgressIP == "" {
+			out = append(out, n)
+			continue
+		}
+		countByIP[n.EgressIP]++
+		idx, seen := bestIdxByIP[n.EgressIP]
+		if !seen {
+			bestIdxByIP[n.EgressIP] = len(out)
+			out = append(out, n)
+			continue
+		}
+		collapsed++
+		if isBetterEgressRepresentative(n, out[idx]) {
+			out[idx] = n
+		}
+	}
+
+	for ip, count := range countByIP {
+		if count > 1 {
+			out[bestIdxByIP[ip]].SameEgressCount = count
+		}
+	}
+	return out, collapsed
 }
 
 func countUniqueEgressIPs(nodes []service.NodeSummary) int {
@@ -206,10 +272,20 @@ func HandleListNodes(cp *service.ControlPlaneService) http.HandlerFunc {
 			filters.IPQualityFilter = &qualityFilter
 		}
 
+		dedupEgressIP, ok := parseBoolQueryOrWriteInvalid(w, r, "dedup_egress_ip")
+		if !ok {
+			return
+		}
+
 		nodes, err := cp.ListNodes(filters)
 		if err != nil {
 			writeServiceError(w, err)
 			return
+		}
+
+		collapsedDuplicates := 0
+		if dedupEgressIP != nil && *dedupEgressIP {
+			nodes, collapsedDuplicates = dedupNodesByFastestEgressIP(nodes)
 		}
 
 		sorting, ok := parseSortingOrWriteInvalid(w, r, []string{"tag", "created_at", "failure_count", "region"}, "tag", "asc")
@@ -229,6 +305,7 @@ func HandleListNodes(cp *service.ControlPlaneService) http.HandlerFunc {
 			Offset:                 pg.Offset,
 			UniqueEgressIPs:        countUniqueEgressIPs(nodes),
 			UniqueHealthyEgressIPs: countUniqueHealthyAndEnabledEgressIPs(nodes),
+			CollapsedDuplicates:    collapsedDuplicates,
 		})
 	}
 }
