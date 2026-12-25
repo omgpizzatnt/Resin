@@ -63,8 +63,8 @@ func TestParseProviderResponse_IPAPIsAndIPAPI(t *testing.T) {
 	if src2 != SourceIPAPI {
 		t.Fatalf("src = %q, want %q", src2, SourceIPAPI)
 	}
-	if rec2.IsResidential == nil || !*rec2.IsResidential {
-		t.Fatalf("expected IsResidential=true, got %v", rec2.IsResidential)
+	if rec2.IsResidential != nil {
+		t.Fatalf("expected IsResidential=nil for hosting=false without mobile=true, got %v", *rec2.IsResidential)
 	}
 	if rec2.IsProxy == nil || *rec2.IsProxy {
 		t.Fatalf("expected IsProxy=false, got %v", rec2.IsProxy)
@@ -223,4 +223,54 @@ func TestParseIPAPIsFreeTierStringFields(t *testing.T) {
 	if err == nil || err.Error() != "missing_quality_fields" {
 		t.Fatalf("expected missing_quality_fields for free-tier payload without risk flags, got %v", err)
 	}
+}
+
+func TestManager_PartialPreservesDiagnosticNotes(t *testing.T) {
+	target := netip.MustParseAddr("151.244.215.42")
+	m := NewManager(Config{
+		Enabled:    func() bool { return true },
+		CrossCheck: func() bool { return true },
+		URL:        func() string { return "https://my.123169.xyz/v1/info" },
+		FallbackURLs: func() []string {
+			return []string{"http://ip-api.com/json/?fields=status,query,hosting,proxy,mobile"}
+		},
+		Fetch: func(_ node.Hash, url string) ([]byte, error) {
+			if url == "https://my.123169.xyz/v1/info" {
+				return []byte(`{"ip":"203.0.113.99","fraudScore":50,"isResidential":false,"isBroadcast":true}`), nil
+			}
+			return []byte(`{"status":"success","query":"151.244.215.42","hosting":false,"proxy":false,"mobile":false}`), nil
+		},
+	})
+	rec, err := m.ProbeNow(target, node.Hash{7})
+	if err != nil {
+		t.Fatalf("ProbeNow failed: %v", err)
+	}
+	if rec == nil || rec.Status != StatusPartial {
+		t.Fatalf("expected StatusPartial, got %+v", rec)
+	}
+	if rec.LastAttemptFailed() {
+		t.Fatal("partial record with diagnostic notes must not count as LastAttemptFailed")
+	}
+	if rec.IsResidential != nil {
+		t.Fatalf("hosting=false alone must leave IsResidential nil, got %v", *rec.IsResidential)
+	}
+	if want := "expected 151.244.215.42, got 203.0.113.99"; !containsAll(rec.Reason, want) {
+		t.Fatalf("expected Reason to contain %q, got %q", want, rec.Reason)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }

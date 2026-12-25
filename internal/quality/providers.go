@@ -159,12 +159,14 @@ func parseIPAPIsResponse(body []byte, ip netip.Addr, nowNs int64) (*Record, erro
 		rec.Country = strings.ToLower(strings.TrimSpace(resp.Location.CountryCode))
 	}
 
-	// Derive residential vs datacenter conservatively.
+	// Derive residential vs datacenter conservatively: non-datacenter alone
+	// does not prove a residential ISP (cloud/leased prefixes often report
+	// hosting=false).
 	switch {
 	case (resp.IsDatacenter != nil && *resp.IsDatacenter) || asnType == "hosting" || compType == "hosting":
 		f := false
 		rec.IsResidential = &f
-	case (resp.IsMobile != nil && *resp.IsMobile) || asnType == "isp" || compType == "isp" || (resp.IsDatacenter != nil && !*resp.IsDatacenter):
+	case (resp.IsMobile != nil && *resp.IsMobile) || asnType == "isp" || compType == "isp":
 		t := true
 		rec.IsResidential = &t
 	}
@@ -220,9 +222,14 @@ func parseIPAPIResponse(body []byte, ip netip.Addr, nowNs int64) (*Record, error
 			rec.ASNOrg = strings.TrimSpace(resp.AS)
 		}
 	}
-	if resp.Hosting != nil {
-		res := !*resp.Hosting
-		rec.IsResidential = &res
+	// hosting=true reliably flags datacenter IPs; hosting=false does NOT prove
+	// residential (many cloud/VPS and leased prefixes report hosting=false).
+	if resp.Hosting != nil && *resp.Hosting {
+		f := false
+		rec.IsResidential = &f
+	} else if resp.Mobile != nil && *resp.Mobile {
+		t := true
+		rec.IsResidential = &t
 	}
 	if !rec.HasData() && rec.IsProxy == nil {
 		return nil, errors.New("missing_quality_fields")

@@ -426,6 +426,7 @@ func (m *Manager) lookupWithResult(item qualityItem) (*Record, error) {
 	var merged *Record
 	seenFamilies := make(map[string]bool)
 	var lastErr error
+	var notes []string
 	for _, url := range urls {
 		family := detectSource(url)
 		// In cross-check mode, skip redundant backup URLs for a family that
@@ -437,38 +438,49 @@ func (m *Manager) lookupWithResult(item qualityItem) (*Record, error) {
 		body, err := m.cfg.Fetch(item.hash, reqURL)
 		if err != nil {
 			lastErr = fmt.Errorf("%s: %w", reqURL, err)
+			notes = append(notes, lastErr.Error())
 			continue
 		}
 		rec, src, err := ParseProviderResponse(reqURL, body, item.ip, m.now().UnixNano())
 		if err != nil {
 			lastErr = fmt.Errorf("%s: %w", reqURL, err)
+			notes = append(notes, lastErr.Error())
 			continue
 		}
 		if rec.IP != item.ip.String() {
 			// The endpoint reported a different IP than the node's egress at
 			// scan time (e.g. an IPv4-only source hit by a dual-stack IPv6 node,
-			// or a rotating exit pool). Archive the data under the reported IP
-			// and keep trying remaining sources that may match item.ip directly
-			// (dual-stack ippure mirrors or explicit-IP providers like ip-api.com).
+			// or split-tunnel routing). Archive the data under the reported IP
+			// and keep trying remaining sources that may match item.ip directly.
 			if reported, parseErr := netip.ParseAddr(rec.IP); parseErr == nil {
 				m.apply(normalizeIP(reported), rec, nil)
-				lastErr = errors.New("egress changed during lookup")
+				msg := fmt.Sprintf("egress changed during lookup (expected %s, got %s)", item.ip.String(), reported.Unmap().String())
+				lastErr = errors.New(msg)
+				notes = append(notes, fmt.Sprintf("%s: %s", reqURL, msg))
 				continue
 			}
 		}
 		seenFamilies[src] = true
 		merged = mergeRecords(merged, rec)
 		if !crossCheck {
+			if len(notes) > 0 {
+				merged.Reason = strings.Join(notes, "; ")
+			}
 			m.apply(item.ip, merged, nil)
 			return m.Lookup(item.ip), nil
 		}
 	}
 	if merged != nil {
+		if len(notes) > 0 {
+			merged.Reason = strings.Join(notes, "; ")
+		}
 		m.apply(item.ip, merged, nil)
 		return m.Lookup(item.ip), nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no quality source configured")
+	} else if len(notes) > 1 {
+		lastErr = errors.New(strings.Join(notes, "; "))
 	}
 	m.apply(item.ip, nil, lastErr)
 	return m.Lookup(item.ip), lastErr
@@ -513,6 +525,11 @@ func (m *Manager) apply(ip netip.Addr, fetched *Record, err error) {
 		next.Status = StatusPartial
 		if next.FraudScore != nil && next.IsBroadcast != nil && next.IsResidential != nil {
 			next.Status = StatusSuccess
+		} else if fetched.Reason != "" {
+			// Retain diagnostic notes on partial records so operators can see
+			// why full-score sources failed or mismatched, without marking the
+			// attempt as failed in LastAttemptFailed().
+			next.Reason = fetched.Reason
 		}
 		// Both timestamps come from the fetch so a successful attempt never
 		// reads as a failed one in LastAttemptFailed.
