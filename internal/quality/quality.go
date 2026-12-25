@@ -433,25 +433,27 @@ func (m *Manager) lookupWithResult(item qualityItem) (*Record, error) {
 		if crossCheck && seenFamilies[family] {
 			continue
 		}
-		body, err := m.cfg.Fetch(item.hash, url)
+		reqURL := ResolveQualityURL(url, item.ip)
+		body, err := m.cfg.Fetch(item.hash, reqURL)
 		if err != nil {
-			lastErr = fmt.Errorf("%s: %w", url, err)
+			lastErr = fmt.Errorf("%s: %w", reqURL, err)
 			continue
 		}
-		rec, src, err := ParseProviderResponse(url, body, item.ip, m.now().UnixNano())
+		rec, src, err := ParseProviderResponse(reqURL, body, item.ip, m.now().UnixNano())
 		if err != nil {
-			lastErr = fmt.Errorf("%s: %w", url, err)
+			lastErr = fmt.Errorf("%s: %w", reqURL, err)
 			continue
 		}
 		if rec.IP != item.ip.String() {
 			// The endpoint reported a different IP than the node's egress at
-			// scan time (the egress likely changed mid-flight). Archive the
-			// data under the reported IP and leave the target for a retry.
+			// scan time (e.g. an IPv4-only source hit by a dual-stack IPv6 node,
+			// or a rotating exit pool). Archive the data under the reported IP
+			// and keep trying remaining sources that may match item.ip directly
+			// (dual-stack ippure mirrors or explicit-IP providers like ip-api.com).
 			if reported, parseErr := netip.ParseAddr(rec.IP); parseErr == nil {
 				m.apply(normalizeIP(reported), rec, nil)
-				driftErr := errors.New("egress changed during lookup")
-				m.apply(item.ip, nil, driftErr)
-				return m.Lookup(item.ip), driftErr
+				lastErr = errors.New("egress changed during lookup")
+				continue
 			}
 		}
 		seenFamilies[src] = true

@@ -405,8 +405,13 @@ func newTopologyRuntime(
 			if outboundPtr == nil {
 				return netutil.OutboundHTTPResult{}, outbound.ErrOutboundNotReady
 			}
+			ipMode := ""
+			if strings.Contains(url, "/cdn-cgi/trace") {
+				ipMode = pool.QualityIPModeForNode(hash)
+			}
 			return netutil.HTTPGetViaOutbound(ctx, *outboundPtr, url, netutil.OutboundHTTPOptions{
 				RequireStatusOK: false,
+				IPMode:          ipMode,
 				OnConnLifecycle: func(op netutil.ConnLifecycleOp) {
 					if onProbeConnLifecycle != nil {
 						onProbeConnLifecycle(op)

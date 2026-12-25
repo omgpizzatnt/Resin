@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	neturl "net/url"
 	"strconv"
 	"strings"
 )
@@ -35,6 +36,36 @@ func detectSource(url string) string {
 	}
 }
 
+// ResolveQualityURL injects targetIP into provider URLs that support querying
+// an explicit IP (ip-api.com and api.ipapi.is). Self-IP-only endpoints (such as
+// ippure mirrors) are returned unchanged.
+func ResolveQualityURL(rawURL string, targetIP netip.Addr) string {
+	if !targetIP.IsValid() {
+		return rawURL
+	}
+	ipStr := targetIP.Unmap().String()
+	parsed, err := neturl.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	switch detectSource(rawURL) {
+	case SourceIPAPI:
+		trimmedPath := strings.TrimRight(parsed.Path, "/")
+		if trimmedPath == "/json" {
+			parsed.Path = "/json/" + ipStr
+			return parsed.String()
+		}
+	case SourceIPAPIs:
+		q := parsed.Query()
+		if q.Get("q") == "" {
+			q.Set("q", ipStr)
+			parsed.RawQuery = q.Encode()
+			return parsed.String()
+		}
+	}
+	return rawURL
+}
+
 // ParseProviderResponse decodes a response body based on the configured source
 // URL, falling back to ippure-compatible parsing for custom endpoints.
 func ParseProviderResponse(url string, body []byte, ip netip.Addr, nowNs int64) (*Record, string, error) {
@@ -61,23 +92,16 @@ func parseIPAPIsResponse(body []byte, ip netip.Addr, nowNs int64) (*Record, erro
 		return nil, errors.New("invalid_json")
 	}
 	var resp struct {
-		IP           string `json:"ip"`
-		IsDatacenter *bool  `json:"is_datacenter"`
-		IsProxy      *bool  `json:"is_proxy"`
-		IsVPN        *bool  `json:"is_vpn"`
-		IsTor        *bool  `json:"is_tor"`
-		IsAbuser     *bool  `json:"is_abuser"`
-		IsMobile     *bool  `json:"is_mobile"`
-		ASN          *struct {
-			ASN  uint32 `json:"asn"`
-			Org  string `json:"org"`
-			Type string `json:"type"`
-		} `json:"asn"`
-		Company *struct {
-			Name string `json:"name"`
-			Type string `json:"type"`
-		} `json:"company"`
-		Location *struct {
+		IP           string          `json:"ip"`
+		IsDatacenter *bool           `json:"is_datacenter"`
+		IsProxy      *bool           `json:"is_proxy"`
+		IsVPN        *bool           `json:"is_vpn"`
+		IsTor        *bool           `json:"is_tor"`
+		IsAbuser     *bool           `json:"is_abuser"`
+		IsMobile     *bool           `json:"is_mobile"`
+		ASN          json.RawMessage `json:"asn"`
+		Company      json.RawMessage `json:"company"`
+		Location     *struct {
 			CountryCode string `json:"country_code"`
 		} `json:"location"`
 	}
@@ -97,26 +121,45 @@ func parseIPAPIsResponse(body []byte, ip netip.Addr, nowNs int64) (*Record, erro
 		AttemptedAtNs: nowNs,
 	}
 
-	if resp.ASN != nil {
-		rec.ASN = resp.ASN.ASN
-		rec.ASNOrg = strings.TrimSpace(resp.ASN.Org)
+	var asnObj struct {
+		ASN  uint32 `json:"asn"`
+		Org  string `json:"org"`
+		Type string `json:"type"`
 	}
-	if resp.Company != nil {
-		rec.ISP = strings.TrimSpace(resp.Company.Name)
+	var asnType, compType string
+	if len(resp.ASN) > 0 && string(resp.ASN) != "null" {
+		if err := json.Unmarshal(resp.ASN, &asnObj); err == nil {
+			rec.ASN = asnObj.ASN
+			rec.ASNOrg = strings.TrimSpace(asnObj.Org)
+			asnType = strings.ToLower(strings.TrimSpace(asnObj.Type))
+		} else {
+			var asnStr string
+			if err := json.Unmarshal(resp.ASN, &asnStr); err == nil {
+				rec.ASN = parseASNumber(asnStr)
+				rec.ASNOrg = strings.TrimSpace(asnStr)
+			}
+		}
+	}
+	var compObj struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	if len(resp.Company) > 0 && string(resp.Company) != "null" {
+		if err := json.Unmarshal(resp.Company, &compObj); err == nil {
+			rec.ISP = strings.TrimSpace(compObj.Name)
+			compType = strings.ToLower(strings.TrimSpace(compObj.Type))
+		} else {
+			var compStr string
+			if err := json.Unmarshal(resp.Company, &compStr); err == nil {
+				rec.ISP = strings.TrimSpace(compStr)
+			}
+		}
 	}
 	if resp.Location != nil {
 		rec.Country = strings.ToLower(strings.TrimSpace(resp.Location.CountryCode))
 	}
 
 	// Derive residential vs datacenter conservatively.
-	asnType := ""
-	if resp.ASN != nil {
-		asnType = strings.ToLower(strings.TrimSpace(resp.ASN.Type))
-	}
-	compType := ""
-	if resp.Company != nil {
-		compType = strings.ToLower(strings.TrimSpace(resp.Company.Type))
-	}
 	switch {
 	case (resp.IsDatacenter != nil && *resp.IsDatacenter) || asnType == "hosting" || compType == "hosting":
 		f := false

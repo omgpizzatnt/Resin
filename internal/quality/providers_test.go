@@ -89,7 +89,7 @@ func TestManager_CrossCheckConservativeMerge(t *testing.T) {
 			switch url {
 			case "https://my.123169.xyz/v1/info":
 				return []byte(`{"ip":"203.0.113.5","fraudScore":10,"isBroadcast":false,"isResidential":true}`), nil
-			case DefaultIPAPIsURL:
+			case DefaultIPAPIsURL + "?q=203.0.113.5":
 				return []byte(`{"ip":"203.0.113.5","is_datacenter":true,"is_proxy":true,"is_abuser":false,"asn":{"asn":16509,"org":"AWS","type":"hosting"}}`), nil
 			default:
 				return nil, errors.New("should not call second ippure mirror")
@@ -152,5 +152,75 @@ func TestManager_SkipHostingSavesQuota(t *testing.T) {
 done:
 	if len(enqueued) != 1 || enqueued[0] != resIP {
 		t.Fatalf("enqueued = %v, want [%v]", enqueued, resIP)
+	}
+}
+
+func TestResolveQualityURL(t *testing.T) {
+	v6 := netip.MustParseAddr("2a13:7c00:3:4:f816:3eff:fe3d:2338")
+	if got := ResolveQualityURL("http://ip-api.com/json/?fields=status,query,hosting", v6); got != "http://ip-api.com/json/2a13:7c00:3:4:f816:3eff:fe3d:2338?fields=status,query,hosting" {
+		t.Fatalf("ip-api rewrite got %q", got)
+	}
+	if got := ResolveQualityURL("https://api.ipapi.is/", v6); got != "https://api.ipapi.is/?q=2a13%3A7c00%3A3%3A4%3Af816%3A3eff%3Afe3d%3A2338" {
+		t.Fatalf("ipapi.is rewrite got %q", got)
+	}
+	if got := ResolveQualityURL("https://my.ippure.com/v1/info", v6); got != "https://my.ippure.com/v1/info" {
+		t.Fatalf("ippure URL should remain unchanged, got %q", got)
+	}
+}
+
+func TestManager_ContinuesPastEgressMismatch(t *testing.T) {
+	targetV6 := netip.MustParseAddr("2a13:7c00:3:4:f816:3eff:fe3d:2338")
+	otherV4 := netip.MustParseAddr("23.230.200.136")
+	var requested []string
+
+	m := NewManager(Config{
+		Enabled:    func() bool { return true },
+		CrossCheck: func() bool { return true },
+		URL:        func() string { return "https://my.123169.xyz/v1/info" },
+		FallbackURLs: func() []string {
+			return []string{
+				"https://my.ippure.com/v1/info",
+				"http://ip-api.com/json/?fields=status,query,hosting,proxy",
+			}
+		},
+		Fetch: func(_ node.Hash, url string) ([]byte, error) {
+			requested = append(requested, url)
+			switch url {
+			case "https://my.123169.xyz/v1/info":
+				// IPv4-only source hit by a dual-stack IPv6 node.
+				return []byte(`{"ip":"23.230.200.136","fraudScore":3,"isResidential":false,"isBroadcast":false}`), nil
+			case "https://my.ippure.com/v1/info":
+				// Dual-stack source returns the expected IPv6 egress.
+				return []byte(`{"ip":"2a13:7c00:3:4:f816:3eff:fe3d:2338","fraudScore":8,"isResidential":true,"isBroadcast":false}`), nil
+			case "http://ip-api.com/json/2a13:7c00:3:4:f816:3eff:fe3d:2338?fields=status,query,hosting,proxy":
+				return []byte(`{"status":"success","query":"2a13:7c00:3:4:f816:3eff:fe3d:2338","hosting":false,"proxy":true}`), nil
+			default:
+				t.Fatalf("unexpected URL: %s", url)
+				return nil, nil
+			}
+		},
+	})
+
+	rec, err := m.ProbeNow(targetV6, node.Hash{9})
+	if err != nil {
+		t.Fatalf("ProbeNow failed: %v (requested=%v)", err, requested)
+	}
+	if rec == nil || rec.Status != StatusSuccess || rec.FraudScore == nil || *rec.FraudScore != 8 {
+		t.Fatalf("unexpected target record: %+v", rec)
+	}
+	if rec.IsProxy == nil || !*rec.IsProxy {
+		t.Fatalf("expected ip-api.com cross-check IsProxy=true, got %+v", rec)
+	}
+	if v4Rec := m.Lookup(otherV4); v4Rec == nil || !v4Rec.HasData() || *v4Rec.FraudScore != 3 {
+		t.Fatalf("expected mismatched v4 record archived cleanly, got %+v", v4Rec)
+	}
+}
+
+func TestParseIPAPIsFreeTierStringFields(t *testing.T) {
+	ip := netip.MustParseAddr("2a13:7c00:3:4:f816:3eff:fe3d:2338")
+	body := []byte(`{"ip":"2a13:7c00:3:4:f816:3eff:fe3d:2338","company":"as56971 network","asn":"AS56971 CGI GLOBAL LIMITED"}`)
+	_, _, err := ParseProviderResponse("https://api.ipapi.is/", body, ip, 1)
+	if err == nil || err.Error() != "missing_quality_fields" {
+		t.Fatalf("expected missing_quality_fields for free-tier payload without risk flags, got %v", err)
 	}
 }
